@@ -9,6 +9,8 @@ import BaseFormatter from '../../BaseFormatter';
 
 import PageService from '@/services/PageService';
 
+import './LinkFormatter.scss';
+
 export default class LinkFormatter extends BaseFormatter {
   static TYPE = 'link';
 
