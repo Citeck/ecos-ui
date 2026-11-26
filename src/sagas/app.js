@@ -32,6 +32,7 @@ import {
 } from '@/actions/app';
 import { registerEventListeners } from '@/actions/customEvent';
 import { getMenuConfig, setMenuConfig } from '@/actions/menu';
+import { deleteTab } from '@/actions/pageTabs';
 import { setNewUIAvailableStatus, validateUserFailure, validateUserSuccess } from '@/actions/user';
 import { detectMobileDevice, setJournalsPagination } from '@/actions/view';
 import { getWorkspaces, setBlockedCurrentWorkspace, setDefaultWorkspace } from '@/actions/workspaces';
@@ -50,6 +51,7 @@ import ConfigService, {
   JOURNALS_PAGINATION,
   WORKSPACES_ALLOW_CREATE
 } from '@/services/config/ConfigService';
+import PageTabList from '@/services/pageTabs/PageTabList';
 
 /**
  * Attributes loaded for the current user when the app starts.
@@ -300,13 +302,17 @@ function* sagaBackFromHistory() {
     if (!isShowTabs) {
       window.history.length > 1 ? window.history.back() : PageService.changeUrlLink(URL.DASHBOARD);
     } else {
+      const activeTab = PageTabList.activeTab;
+      if (activeTab.id && PageTabList.tabs.some(tab => tab.id !== activeTab.id && tab.workspace === activeTab.workspace)) {
+        yield put(deleteTab(activeTab));
+        return;
+      }
+
       const location = yield select(state => state.router.location);
-      const lenTabs = yield select(state => get(state, 'pageTabs.tabs.length', 0));
-
       const subsidiaryLink = location ? location.pathname + location.search : window.location.href;
-      const pageUrl = lenTabs > 1 ? '' : PageService.extractWhereLinkOpen({ subsidiaryLink }) || URL.DASHBOARD;
+      const pageUrl = PageService.extractWhereLinkOpen({ subsidiaryLink }) || URL.DASHBOARD;
 
-      PageService.changeUrlLink(pageUrl, { reopen: lenTabs <= 1, closeActiveTab: lenTabs > 1 });
+      PageService.changeUrlLink(pageUrl, { reopen: true });
     }
   } catch (e) {
     console.error('[app saga] sagaBackFromHistory error', e);

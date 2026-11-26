@@ -127,15 +127,12 @@ function* sagaSetOneTab({ api }, { payload }) {
   try {
     const { data: dataTab, params } = payload;
     const { closeActiveTab } = params || {};
+    const tabToClose = closeActiveTab ? PageTabList.activeTab : null;
     const enabledWorkspaces = getEnabledWorkspaces();
 
     const urlLocation = new URL(dataTab.link, window.location.origin);
     if (enabledWorkspaces && Object.keys(RELOCATED_URL).includes(urlLocation.pathname)) {
       dataTab.link = RELOCATED_URL[urlLocation.pathname] + urlLocation.search;
-    }
-
-    if (closeActiveTab) {
-      yield put(deleteTab(PageTabList.activeTab));
     }
 
     if (!dataTab || !dataTab.link) {
@@ -165,6 +162,10 @@ function* sagaSetOneTab({ api }, { payload }) {
 
     if (tab.isActive && tab.link && !dataTab.needUpdateTabs) {
       yield put(push(tab.link));
+    }
+
+    if (tabToClose?.id && tabToClose.id !== tab.id && PageTabList.activeTabId === tab.id) {
+      yield put(deleteTab(tabToClose));
     }
 
     yield put(setTabs(PageTabList.storeList));
