@@ -168,6 +168,26 @@ describe('RecordActions service', () => {
     }
   });
 
+  it.each([
+    ['execForRecords', ['test']],
+    ['execForQuery', {}]
+  ])('%s passes the journal ID to the confirmation form', async (method, target) => {
+    const journalId = 'test-journal';
+    const action = { ...TEST_ACTION_CONFIG, confirm: { formRef: 'confirm-form' } };
+    const confirmSpy = jest.spyOn(recordActions.constructor, '_confirmExecAction').mockImplementation((data, callback) => callback(false));
+
+    try {
+      await recordActions[method](target, action, { journalId });
+
+      expect(confirmSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ formId: 'confirm-form', options: expect.objectContaining({ journalId }) }),
+        expect.any(Function)
+      );
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
   describe('Display Info Result Action', () => {
     let showCustomDialogSpy;
     let winOpenSpy;

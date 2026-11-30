@@ -427,7 +427,8 @@ export function* sagaExecGroupAction({ api, stateId, w }, action) {
     const fileViewer = yield select(state => selectDocLibFileViewer(state, stateId));
     const records = fileViewer.selected || [];
 
-    const actionResult = yield call(api.recordActions.executeAction, { action: action.payload, records });
+    const journalId = yield select(state => selectJournalId(state, stateId));
+    const actionResult = yield call(api.recordActions.executeAction, { action: action.payload, records, context: { journalId } });
     const check = Array.isArray(actionResult) ? actionResult.some(res => res !== false) : actionResult !== false;
 
     if (check) {

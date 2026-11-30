@@ -81,9 +81,10 @@ const GroupActions = React.memo(
       setQueryActions(queryActions);
     }, [grid, isSeparateActionListForQuery]);
 
+    const journalId = get(grid, 'journalId');
     const handleExecuteAction = useCallback(
       action => {
-        const context = { excludedRecords };
+        const context = { excludedRecords, journalId };
 
         if (selectAllRecordsVisible || selectedLen === 0) {
           execRecordsAction(grid.query, action, context);
@@ -93,12 +94,12 @@ const GroupActions = React.memo(
           };
           execRecordsAction(selectedRecords, action, {
             journalColumns: get(grid, 'columns', []),
-            journalId: get(grid, 'journalId'),
+            journalId,
             journalName
           });
         }
       },
-      [grid, isFilterOn, selectedRecords, selectedLen, excludedRecords]
+      [grid, isFilterOn, selectedRecords, selectedLen, excludedRecords, journalId]
     );
 
     const getItemClassName = useCallback(

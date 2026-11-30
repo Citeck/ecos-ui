@@ -407,7 +407,8 @@ describe('docLib sagas tests', () => {
       const dispatched = [];
       const selected = ['selectedItem1', 'selectedItem2'];
       const thisState = clone(fakeState);
-      thisState.documentLibrary[stateId] = { fileViewer: { selected } };
+      const journalId = 'test-journal';
+      thisState.documentLibrary[stateId] = { fileViewer: { selected }, journalId };
 
       const api = {
         recordActions: {
@@ -430,7 +431,7 @@ describe('docLib sagas tests', () => {
       ).done;
 
       expect(api.recordActions.executeAction).toHaveBeenCalledTimes(1);
-      expect(api.recordActions.executeAction).toHaveBeenCalledWith({ action: {}, records: selected });
+      expect(api.recordActions.executeAction).toHaveBeenCalledWith({ action: {}, records: selected, context: { journalId } });
     });
 
     it('should handle exception', async () => {

@@ -269,6 +269,7 @@ class RecordActions {
 
     get(params, 'actionRecord') && set(confirmData, 'options.actionRecord', params.actionRecord);
     get(params, 'actionRecords') && set(confirmData, 'options.actionRecords', params.actionRecords);
+    get(params, 'journalId') && set(confirmData, 'options.journalId', params.journalId);
 
     return await new Promise(resolve => {
       RecordActions._confirmExecAction(confirmData, result => resolve(result));
@@ -684,7 +685,8 @@ class RecordActions {
       }
 
       const recordInstances = Records.get(records);
-      const confirmed = await RecordActions._checkConfirmAction(action, { actionRecords: records });
+      const journalId = get(context, 'journalId', get(action, [ACTION_CONTEXT_KEY, 'context', 'journalId']));
+      const confirmed = await RecordActions._checkConfirmAction(action, { actionRecords: records, journalId });
 
       if (!confirmed) {
         return false;
@@ -1042,7 +1044,7 @@ class RecordActions {
       ...context
     };
 
-    const confirmed = await RecordActions._checkConfirmAction(action);
+    const confirmed = await RecordActions._checkConfirmAction(action, { journalId: execContext.journalId });
 
     if (!confirmed) {
       return;
