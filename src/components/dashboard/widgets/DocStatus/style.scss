@@ -1,55 +1,51 @@
 @import '@/styles/constants';
 
 .ecos-doc-status {
-  $root: &;
-  display: flex;
-  align-items: center;
-  padding: 0 20px;
-  min-height: 34px;
-  overflow: hidden;
+  container: doc-status / inline-size;
 
-  &-dashlet {
-    $dashlet: &;
-
-    &__body {
-      padding: 7px 0;
-    }
-
-    &_mobile {
-      #{$root}__data {
-        max-width: unset;
-      }
-    }
+  &-dashlet__body {
+    padding: 7px 0;
   }
 
-  &__title {
-    display: inline-block;
+  &__content {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px 12px;
+    min-height: 34px;
+    padding: 4px var(--doc-status-inset, 20px);
+  }
+
+  &__content > &__title {
+    flex: none;
+    max-inline-size: 50%;
+    margin-block-start: 4px;
     color: $text-color-gray;
     font-weight: $font-weight-bold;
-    padding-right: 12px;
-    min-width: fit-content;
-    @extend %ellipsis;
+    line-height: 18px;
+    overflow-wrap: anywhere;
   }
 
   &__pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    display: flex;
+    align-items: flex-start;
     min-height: 26px;
-    height: 26px;
-    padding: 0 12px;
-    max-width: 100%;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    padding: 4px 12px;
+    line-height: 18px;
+    text-align: start;
     border-radius: $border-radius-standard;
     background: $color-blue-light2;
     color: $color-blue-dark;
     font-weight: $font-weight-bold;
     font-size: $font-size-standard;
-    overflow: hidden;
 
     &_interactive {
       cursor: pointer;
       padding-right: 8px;
-      transition: background-color 0.15s ease, box-shadow 0.15s ease;
+      transition:
+        background-color 0.15s ease,
+        box-shadow 0.15s ease;
 
       &:hover {
         background-color: darken($color-blue-light2, 5%);
@@ -73,9 +69,6 @@
     }
 
     &-result-icon {
-      margin-left: 4px;
-      min-width: 14px;
-      text-align: center;
       font-size: 10px;
       animation: doc-status-icon-pop 150ms ease-out;
 
@@ -93,67 +86,62 @@
     }
 
     &-label {
-      @extend %ellipsis;
+      min-inline-size: 0;
+      overflow-wrap: anywhere;
+    }
+
+    &-indicator {
+      flex: 0 0 14px;
+      block-size: 18px;
+      margin-inline-start: 4px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
     }
 
     &-chevron {
-      margin-left: 4px;
       font-size: 10px;
-      min-width: 14px;
-      text-align: center;
     }
 
-    &-loader {
-      margin-left: 4px;
-      display: inline-flex;
-      width: auto;
-      min-width: 14px;
-      margin-top: 0;
-      margin-bottom: 0;
+    &-indicator &-loader {
+      width: 100%;
+      margin: 0;
       gap: 2px;
-      font-size: 5px;
+      font-size: 3px;
     }
   }
 
-  .ecos-dropdown-outer {
-    min-width: 0;
-    overflow: hidden;
-
-    > div {
-      min-width: 0;
-      overflow: hidden;
-    }
-  }
-
-  .ecos-dropdown {
-    min-width: 0;
-
-    .ecos-dropdown__toggle {
-      background: none;
-      border: none;
-      padding: 0;
-      max-width: 100%;
-
-      &:hover,
-      &:focus,
-      &:active {
-        background: none;
-        box-shadow: none;
-      }
-    }
+  &__control {
+    min-inline-size: 0;
+    max-inline-size: 100%;
   }
 
   &__loader {
     position: relative;
-    min-height: 34px;
+    min-height: 26px;
 
     &_circle {
-      width: 100%;
-    }
-
-    &_points {
+      inline-size: 26px;
     }
   }
+}
+
+@container doc-status (max-width: 263px) {
+  .ecos-doc-status__content {
+    flex-wrap: wrap;
+    column-gap: 6px;
+    padding-inline: var(--doc-status-inset, 10px);
+  }
+
+  // Wrap the whole control to the next line only if its natural width does not fit beside the title.
+  .ecos-doc-status__content > :is(.ecos-doc-status__pill, .ecos-doc-status__control) {
+    flex: none;
+  }
+}
+
+.ecos-dropdown__menu.ecos-doc-status-menu li {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 @keyframes doc-status-icon-pop {

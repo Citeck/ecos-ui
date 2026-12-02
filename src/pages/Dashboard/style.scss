@@ -57,9 +57,7 @@
     }
 
     &-status {
-      &.ecos-doc-status {
-        padding: 0;
-      }
+      --doc-status-inset: 0px;
 
       .ecos-doc-status__loader {
         margin: 0;
