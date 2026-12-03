@@ -6,6 +6,8 @@ import * as React from 'react';
 import { connect } from 'react-redux';
 import uuid from 'uuidv4';
 
+import BaseWidget from '../BaseWidget';
+
 import {
   changeDocStatus,
   getAvailableToChangeStatuses,
@@ -14,12 +16,11 @@ import {
   resetDocStatus,
   setChangeResult
 } from '@/actions/docStatus';
+import { Caption, DropdownOuter } from '@/components/common/form/index';
+import { Loader, PointsLoader } from '@/components/common/index';
 import { deepClone } from '@/helpers/util';
 import { selectStateDocStatusById } from '@/selectors/docStatus';
 import DocStatusService from '@/services/docStatus';
-import { Caption, DropdownOuter } from '@/components/common/form/index';
-import { Loader, PointsLoader } from '@/components/common/index';
-import BaseWidget from '../BaseWidget';
 
 import './style.scss';
 
@@ -203,6 +204,8 @@ class DocStatus extends BaseWidget {
 
     return (
       <DropdownOuter
+        className="ecos-doc-status__control"
+        menuClassName="ecos-doc-status-menu"
         source={source}
         value={status.id}
         valueField={'id'}
@@ -214,7 +217,9 @@ class DocStatus extends BaseWidget {
       >
         <div className={pillClass} title={status.name} data-value={status.id}>
           <span className="ecos-doc-status__pill-label">{status.name}</span>
-          {this.renderTrailingIcon()}
+          <div className="ecos-doc-status__pill-indicator" aria-hidden="true">
+            {this.renderTrailingIcon()}
+          </div>
         </div>
       </DropdownOuter>
     );
@@ -228,7 +233,7 @@ class DocStatus extends BaseWidget {
       return <PointsLoader className={className} />;
     }
 
-    return <Loader className={className} />;
+    return <Loader className={className} width={18} height={18} />;
   }
 
   render() {
@@ -236,19 +241,14 @@ class DocStatus extends BaseWidget {
 
     return (
       <div className={classNames('ecos-doc-status', className, { 'ecos-doc-status_narrow': !isMobile })}>
-        {this.isShowLoader ? (
-          this.renderLoader()
-        ) : (
-          <>
-            {!isMobile && title && (
-              <Caption small className="ecos-doc-status__title">
-                {title}
-              </Caption>
-            )}
-            {this.isReadField && this.renderReadField()}
-            {!this.isReadField && this.renderManualField()}
-          </>
-        )}
+        <div className="ecos-doc-status__content">
+          {!isMobile && title && (
+            <Caption small className="ecos-doc-status__title">
+              {title}
+            </Caption>
+          )}
+          {this.isShowLoader ? this.renderLoader() : this.isReadField ? this.renderReadField() : this.renderManualField()}
+        </div>
       </div>
     );
   }
