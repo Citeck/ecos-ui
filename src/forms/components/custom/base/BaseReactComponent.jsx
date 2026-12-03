@@ -52,6 +52,8 @@ export default class BaseReactComponent extends BaseComponent {
   }
 
   build() {
+    this._isDestroyed = false;
+
     if (
       !isEqual(this._viewOnlyPrev, this.viewOnly) ||
       (!isEmpty(this.refreshOnValue) && !isEqual(this._refreshOnValuePrev, this.refreshOnValue))
@@ -259,6 +261,10 @@ export default class BaseReactComponent extends BaseComponent {
   }
 
   clear() {
+    if (isFunction(this._removeEventListeners)) {
+      this._removeEventListeners.call(this);
+    }
+
     if (this.tooltip) {
       this.tooltip.dispose();
       this.tooltip = null;

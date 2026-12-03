@@ -422,4 +422,141 @@ describe('Base inline save', () => {
       expect(component._isInlineSaving).toBe(false);
     });
   });
+
+  describe('inline edit listener lifecycle and button cleanup (COREDEV-821)', () => {
+    it('detaches listeners from the exact button elements even if _inlineEditSaveButton was nulled externally', () => {
+      const { component } = createComponentWithCe();
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const saveButton = component.element.querySelector('.inline-editing__save-button');
+      const cancelButton = component.element.querySelector('.inline-editing__cancel-button');
+      const saveRemoveSpy = jest.spyOn(saveButton, 'removeEventListener');
+      const cancelRemoveSpy = jest.spyOn(cancelButton, 'removeEventListener');
+
+      // Simulate external clear (e.g. BaseReactComponent.clear()) nulling the reference before cleanup
+      component._inlineEditSaveButton = null;
+
+      expect(() => component._removeEventListeners.call(component)).not.toThrow();
+      expect(saveRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(cancelRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(component._removeEventListeners).toBeNull();
+    });
+
+    it('old _removeEventListeners handle is idempotent and does not clobber a newer button pair', () => {
+      const { component } = createComponentWithCe();
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const firstSaveButton = component._inlineEditSaveButton;
+      const firstRemoveListeners = component._removeEventListeners;
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const secondSaveButton = component._inlineEditSaveButton;
+      const secondRemoveListeners = component._removeEventListeners;
+
+      expect(secondSaveButton).not.toBe(firstSaveButton);
+      expect(secondRemoveListeners).not.toBe(firstRemoveListeners);
+
+      // Re-invoking the stale cleanup handle must not throw or clear the active pair
+      expect(() => firstRemoveListeners.call(component)).not.toThrow();
+      expect(() => firstRemoveListeners.call(component)).not.toThrow();
+      expect(component._inlineEditSaveButton).toBe(secondSaveButton);
+      expect(component._removeEventListeners).toBe(secondRemoveListeners);
+    });
+
+    it('detaches previous listeners on recreate even when .inline-editing__buttons was already removed from DOM', () => {
+      const { component } = createComponentWithCe();
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const firstSaveButton = component.element.querySelector('.inline-editing__save-button');
+      const firstCancelButton = component.element.querySelector('.inline-editing__cancel-button');
+      const saveRemoveSpy = jest.spyOn(firstSaveButton, 'removeEventListener');
+      const cancelRemoveSpy = jest.spyOn(firstCancelButton, 'removeEventListener');
+
+      // Simulate Base.clear() emptying this.element during redraw while still in inline edit mode
+      component.element.innerHTML = '';
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+
+      expect(saveRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(cancelRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(component.element.querySelectorAll('.inline-editing__buttons')).toHaveLength(1);
+    });
+
+    it('switchToViewOnlyMode detaches listeners and clears _inlineEditSaveButton before redraw', () => {
+      const order = [];
+      let saveButtonDuringRedraw;
+      const { component } = createComponentWithCe({
+        redraw: jest.fn(function () {
+          order.push('redraw');
+          saveButtonDuringRedraw = this._inlineEditSaveButton;
+        })
+      });
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const origRemove = component._removeEventListeners;
+      component._removeEventListeners = jest.fn(function () {
+        order.push('removeEventListeners');
+        origRemove.call(this);
+      });
+
+      Base.prototype.switchToViewOnlyMode.call(component);
+
+      expect(order).toEqual(['removeEventListeners', 'redraw']);
+      expect(saveButtonDuringRedraw).toBeNull();
+      expect(component._inlineEditSaveButton).toBeNull();
+      expect(component._removeEventListeners).toBeNull();
+    });
+
+    it('Base.prototype.destroy detaches inline edit listeners and clears _inlineEditSaveButton', () => {
+      const { component } = createComponentWithCe({
+        inputs: [],
+        inputMasks: [],
+        eventHandlers: [],
+        destroyInputs: jest.fn(),
+        events: { off: jest.fn() },
+        removeAllEvents: jest.fn()
+      });
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const saveButton = component._inlineEditSaveButton;
+      const saveRemoveSpy = jest.spyOn(saveButton, 'removeEventListener');
+
+      Base.prototype.destroy.call(component);
+
+      expect(saveRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(component._inlineEditSaveButton).toBeNull();
+      expect(component._removeEventListeners).toBeNull();
+      expect(component._isDestroyed).toBe(true);
+    });
+
+    it('Base.prototype.clear calls destroy without marking the component permanently destroyed', () => {
+      const { component } = createComponentWithCe({
+        inputs: [],
+        inputMasks: [],
+        eventHandlers: [],
+        destroyInputs: jest.fn(),
+        events: { off: jest.fn() },
+        removeAllEvents: jest.fn(),
+        getElement: function () {
+          return this.element;
+        },
+        empty: jest.fn(),
+        destroy: function (...args) {
+          return Base.prototype.destroy.apply(this, args);
+        }
+      });
+
+      Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+      const saveButton = component._inlineEditSaveButton;
+      const saveRemoveSpy = jest.spyOn(saveButton, 'removeEventListener');
+
+      Base.prototype.clear.call(component);
+
+      expect(saveRemoveSpy).toHaveBeenCalledWith('click', expect.any(Function));
+      expect(component._inlineEditSaveButton).toBeNull();
+      expect(component._removeEventListeners).toBeNull();
+      expect(component._isDestroyed).toBeFalsy();
+      expect(component._isClearing).toBe(false);
+    });
+  });
 });

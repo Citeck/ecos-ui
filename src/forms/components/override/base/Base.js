@@ -43,6 +43,8 @@ const originalAddShortcutToLabel = Base.prototype.addShortcutToLabel;
 const originalEvalContext = Base.prototype.evalContext;
 const originalEvaluate = Base.prototype.evaluate;
 const originalOnChange = Base.prototype.onChange;
+const originalClear = Base.prototype.clear;
+const originalDestroy = Base.prototype.destroy;
 const setPristine = Base.prototype.setPristine;
 // Methods <<<
 
@@ -55,6 +57,22 @@ const originalPropertyPlaceholder = Object.getOwnPropertyDescriptor(Base.prototy
 
 const INLINE_EDITING_CLASSNAME = 'inline-editing';
 const DISABLED_SAVE_BUTTON_CLASSNAME = 'inline-editing__save-button_disabled';
+
+function isInlineEditTargetDestroyed(component, form, componentGeneration, formGeneration) {
+  if (component._isDestroyed || (form && form._isDestroyed)) {
+    return true;
+  }
+
+  if (componentGeneration !== undefined && (component._destroyGeneration || 0) !== componentGeneration) {
+    return true;
+  }
+
+  if (form && formGeneration !== undefined && (form._destroyGeneration || 0) !== formGeneration) {
+    return true;
+  }
+
+  return false;
+}
 
 const originalBaseSchema = Base.schema;
 Base.schema = (...extend) => {
@@ -498,6 +516,9 @@ Base.prototype.createInlineEditButton = function (container) {
 
   if (!isComponentDisabled) {
     const onEditClick = async () => {
+      const componentGeneration = this._destroyGeneration || 0;
+      const formGeneration = this.root ? this.root._destroyGeneration || 0 : 0;
+
       setPristine.call(this, false);
       const components = flattenComponents(this.root.components);
 
@@ -508,6 +529,10 @@ Base.prototype.createInlineEditButton = function (container) {
           return component.silentSaveForm.call(component);
         })
       );
+
+      if (isInlineEditTargetDestroyed(this, this.root, componentGeneration, formGeneration)) {
+        return;
+      }
 
       const currentValue = this.getValue();
       this._valueBeforeEdit = isObject(currentValue) ? clone(currentValue) : currentValue;
@@ -624,9 +649,16 @@ Base.prototype.silentSaveForm = function () {
     }
   }
 
+  const componentGeneration = this._destroyGeneration || 0;
+  const formGeneration = form ? form._destroyGeneration || 0 : 0;
+
   return form
     .submit(before, options)
     .then(() => {
+      if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
+        return;
+      }
+
       this.switchToViewOnlyMode();
 
       if (!this.options.showValidationInViewMode) {
@@ -646,6 +678,10 @@ Base.prototype.silentSaveForm = function () {
       });
     })
     .catch(e => {
+      if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
+        return;
+      }
+
       form.showErrors(e, true);
       this.inlineEditRollback();
     });
@@ -653,23 +689,25 @@ Base.prototype.silentSaveForm = function () {
 
 Base.prototype.createInlineEditSaveAndCancelButtons = function () {
   if (this._isInlineEditingMode) {
+    if (isFunction(this._removeEventListeners)) {
+      this._removeEventListeners.call(this);
+    }
+
     const existingButtons = this.element.querySelector('.inline-editing__buttons');
 
     if (existingButtons) {
-      if (isFunction(this._removeEventListeners)) {
-        this._removeEventListeners.call(this);
-      }
-
       existingButtons.remove();
     }
 
-    this._inlineEditSaveButton = this.ce(
+    const saveButton = this.ce(
       'button',
       {
         class: 'ecos-btn inline-editing__button inline-editing__save-button'
       },
       this.ce('span', { class: 'icon icon-small-check' })
     );
+
+    this._inlineEditSaveButton = saveButton;
 
     const cancelButton = this.ce(
       'button',
@@ -720,7 +758,7 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
         return;
       }
 
-      const saveButtonClassList = this._inlineEditSaveButton.classList;
+      const saveButtonClassList = saveButton.classList;
 
       if (saveButtonClassList.contains(DISABLED_SAVE_BUTTON_CLASSNAME)) {
         if (!this.checkValidity(this.dataValue)) {
@@ -757,9 +795,16 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
       this._isInlineSaving = true;
       showSavingIndicator();
 
+      const componentGeneration = this._destroyGeneration || 0;
+      const formGeneration = form ? form._destroyGeneration || 0 : 0;
+
       return form
         .submit(...submitAttributes)
         .then(() => {
+          if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
+            return;
+          }
+
           this.switchToViewOnlyMode();
 
           if (!this.options.showValidationInViewMode) {
@@ -792,13 +837,19 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
           }
         })
         .catch(e => {
+          if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
+            return;
+          }
+
           // formio has already rendered the error alert (executeSubmit -> onSubmissionError) and
           // the component stays in edit mode with the typed value — this catch keeps the
           // rejection from surfacing as unhandled. Cause: https://citeck.atlassian.net/browse/COREDEV-427
           form.showErrors(e, true);
         })
         .finally(() => {
-          form.loading = false;
+          if (form && !form._isDestroyed && (form._destroyGeneration || 0) === formGeneration) {
+            form.loading = false;
+          }
           this._isInlineSaving = false;
           hideSavingIndicator();
         });
@@ -832,14 +883,22 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
       this.setCustomValidity('');
     };
 
-    this._removeEventListeners = () => {
-      this._inlineEditSaveButton.removeEventListener('click', onSaveButtonClick);
+    const removeEventListeners = () => {
+      saveButton.removeEventListener('click', onSaveButtonClick);
       cancelButton.removeEventListener('click', onCancelButtonClick);
-      this._removeEventListeners = null;
-      this._inlineEditSaveButton = null;
+
+      if (this._removeEventListeners === removeEventListeners || !this._inlineEditSaveButton || this._inlineEditSaveButton === saveButton) {
+        this._removeEventListeners = null;
+      }
+
+      if (this._inlineEditSaveButton === saveButton) {
+        this._inlineEditSaveButton = null;
+      }
     };
 
-    this._inlineEditSaveButton.addEventListener('click', onSaveButtonClick);
+    this._removeEventListeners = removeEventListeners;
+
+    saveButton.addEventListener('click', onSaveButtonClick);
     cancelButton.addEventListener('click', onCancelButtonClick);
 
     const buttonsWrapper = this.ce('div', {
@@ -847,12 +906,14 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
     });
 
     buttonsWrapper.appendChild(cancelButton);
-    buttonsWrapper.appendChild(this._inlineEditSaveButton);
+    buttonsWrapper.appendChild(saveButton);
     this.element.appendChild(buttonsWrapper);
   }
 };
 
 Base.prototype.build = function (state) {
+  this._isDestroyed = false;
+
   originalBuild.call(this, state);
 
   // Cause: https://citeck.atlassian.net/browse/ECOSUI-37
@@ -1340,6 +1401,33 @@ Base.prototype.inlineEditRollback = function () {
   this.switchToViewOnlyMode();
 };
 
+Base.prototype.clear = function (...args) {
+  this._isClearing = true;
+
+  try {
+    return originalClear.apply(this, args);
+  } finally {
+    this._isClearing = false;
+  }
+};
+
+Base.prototype.destroy = function (...args) {
+  if (!this._isClearing) {
+    this._isDestroyed = true;
+    this._destroyGeneration = (this._destroyGeneration || 0) + 1;
+
+    if (this.triggerRedraw && isFunction(this.triggerRedraw.cancel)) {
+      this.triggerRedraw.cancel();
+    }
+  }
+
+  if (isFunction(this._removeEventListeners)) {
+    this._removeEventListeners.call(this);
+  }
+
+  return originalDestroy.apply(this, args);
+};
+
 Base.prototype.switchToViewOnlyMode = function () {
   if (isFunction(this.cleanAfterInlineEditMode)) {
     this.cleanAfterInlineEditMode();
@@ -1352,17 +1440,17 @@ Base.prototype.switchToViewOnlyMode = function () {
   // dropped (trailing-debounce coalescing) can never leave the component permanently
   // unsavable. Cause: https://citeck.atlassian.net/browse/COREDEV-427
   this._isInlineSaving = false;
-  this.element.classList.remove(INLINE_EDITING_CLASSNAME);
+  this.element && this.element.classList.remove(INLINE_EDITING_CLASSNAME);
+
+  if (isFunction(this._removeEventListeners)) {
+    this._removeEventListeners.call(this);
+  }
 
   this.redraw();
 
   if (this.options.showValidationInViewMode && this.root && isFunction(this.root.checkValidity)) {
     const data = get(this.root, 'submission.data') || this.root.data;
     this.root.checkValidity(data, true);
-  }
-
-  if (isFunction(this._removeEventListeners)) {
-    this._removeEventListeners.call(this);
   }
 
   delete this._valueBeforeEdit;

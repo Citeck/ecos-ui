@@ -115,5 +115,38 @@ describe('BaseReactComponent.clear()', () => {
         BaseReactComponent.prototype.clear.call(component);
       }).not.toThrow();
     });
+
+    it('should call _removeEventListeners before clearing _inlineEditSaveButton and removing inline buttons', () => {
+      const element = document.createElement('div');
+      const buttonsWrapper = document.createElement('div');
+      buttonsWrapper.classList.add('inline-editing__buttons');
+      const saveButton = document.createElement('button');
+      buttonsWrapper.appendChild(saveButton);
+      element.appendChild(buttonsWrapper);
+
+      let saveButtonSeenByCleanup;
+      let buttonsPresentDuringCleanup;
+      const removeEventListeners = jest.fn(function () {
+        saveButtonSeenByCleanup = this._inlineEditSaveButton;
+        buttonsPresentDuringCleanup = this.element.querySelector('.inline-editing__buttons') !== null;
+        this._removeEventListeners = null;
+        this._inlineEditSaveButton = null;
+      });
+
+      const component = createMockComponent({
+        element,
+        _inlineEditSaveButton: saveButton,
+        _removeEventListeners: removeEventListeners
+      });
+
+      BaseReactComponent.prototype.clear.call(component);
+
+      expect(removeEventListeners).toHaveBeenCalledTimes(1);
+      expect(saveButtonSeenByCleanup).toBe(saveButton);
+      expect(buttonsPresentDuringCleanup).toBe(true);
+      expect(element.querySelector('.inline-editing__buttons')).toBeNull();
+      expect(component._inlineEditSaveButton).toBeNull();
+      expect(component._removeEventListeners).toBeNull();
+    });
   });
 });
