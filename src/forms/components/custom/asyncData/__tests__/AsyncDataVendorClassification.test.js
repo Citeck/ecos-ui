@@ -58,7 +58,24 @@ const createDeferred = () => {
 };
 
 describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request generation guard & SelectJournal validation', () => {
-  afterEach(() => {
+  const activeForms = [];
+
+  const createTrackedForm = async (...args) => {
+    const wrapper = await TestForm.create(...args);
+    activeForms.push(wrapper.getForm());
+    return wrapper;
+  };
+
+  afterEach(async () => {
+    while (activeForms.length > 0) {
+      const form = activeForms.pop();
+      if (form && typeof form.destroy === 'function') {
+        form.destroy();
+      }
+    }
+    // Allow BaseReactComponent.destroy() unmount timers, pending microtasks, and records-core
+    // 10ms attribute batch timers to drain before restoring mocks and starting the next test.
+    await new Promise(resolve => setTimeout(resolve, 30));
     jest.restoreAllMocks();
     ecosFetch.mockReset();
   });
@@ -201,7 +218,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       };
     });
 
-    const wrapper = await TestForm.create(buildVendorClassificationDefinition(), { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(buildVendorClassificationDefinition(), { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
 
     await wrapper.setInputValue('vrqaVendorType', 'nonproductive');
@@ -262,7 +279,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, { flag: 'on' });
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, { flag: 'on' });
     const form = wrapper.getForm();
     await waitAsync(form);
 
@@ -299,7 +316,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       })
     }));
 
-    const wrapper = await TestForm.create(buildVendorClassificationDefinition(), { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(buildVendorClassificationDefinition(), { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const piAd = form.getComponent('classificationPIFlat_ad');
 
@@ -330,8 +347,12 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
   }, 15000);
 
   it('renders exactly one required error message on a real SelectJournal after repeated clear cycles', async () => {
-    const origGet = Records.get.bind(Records);
     jest.spyOn(Records, 'get').mockImplementation(id => {
+      if (Array.isArray(id)) {
+        return {
+          load: jest.fn(() => Promise.resolve(id.map(() => false)))
+        };
+      }
       if (typeof id === 'string' && id.startsWith('emodel/mdmref-classification-mbs@')) {
         return {
           id,
@@ -345,7 +366,23 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
           load: jest.fn(() => Promise.resolve('Mock Display'))
         };
       }
-      return origGet(id);
+      return {
+        id,
+        getBaseRecord() {
+          return this;
+        },
+        loadEditorKey: jest.fn(() => Promise.resolve(null)),
+        watch: () => ({
+          getWatchedAttributes: () => ({}),
+          unwatch: jest.fn()
+        }),
+        load: jest.fn(atts => {
+          if (typeof atts === 'string') {
+            return Promise.resolve(atts.includes('[]') ? [] : null);
+          }
+          return Promise.resolve({});
+        })
+      };
     });
 
     const definition = {
@@ -365,7 +402,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const sjComp = form.getComponent('vrqClassificationMBS');
 
@@ -447,7 +484,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
         return Promise.resolve('emodel/rec@B');
       };
 
-      const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, { _resolveScript: resolveScript });
+      const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, { _resolveScript: resolveScript });
       const form = wrapper.getForm();
       const loader = form.getComponent('scriptLoader');
 
@@ -545,7 +582,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const loader = form.getComponent('watchedLoader');
 
@@ -624,7 +661,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const loader = form.getComponent('watchedNoRefresh');
 
@@ -676,7 +713,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const loader = form.getComponent('onceAjaxDeferred');
 
@@ -755,7 +792,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       return script2.promise;
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, { _resolveRecordId: resolveRecordId });
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, { _resolveRecordId: resolveRecordId });
     const form = wrapper.getForm();
     const loader = form.getComponent('onceAsyncScript');
 
@@ -827,7 +864,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, {});
     const form = wrapper.getForm();
     const loader = form.getComponent('onceActiveForm');
 
@@ -889,7 +926,7 @@ describe('EMTC-672: AsyncData refreshOn reset, once-mode preservation, request g
       return Promise.reject(new Error('backend unavailable'));
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, { _rejectScript: rejectScript });
+    const wrapper = await createTrackedForm(definition, { formMode: 'CREATE' }, { _rejectScript: rejectScript });
     const form = wrapper.getForm();
     const loader = form.getComponent('onceRejectedScript');
 
