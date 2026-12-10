@@ -1,18 +1,22 @@
 /**
  * @jest-environment jsdom
  */
-import { configure } from '@citeck/records-core';
+import Records, { configure } from '@citeck/records-core';
 import { getConfig } from '@citeck/records-core/config';
 import isBoolean from 'lodash/isBoolean';
 
-import * as util from '@/helpers/util';
-import DialogManager from '@/components/common/dialogs/Manager';
 import TestActionExecutor, { TEST_ACTION_CONFIG } from '../__mocks__/TestActionExecutor.mock';
 import { ActionResultFormation, ActionResultTypes } from '../__mocks__/recordActions.mock';
 import { ACTION_DTO_BY_ID, ACTIONS_BY_RECORD, ACTIONS_BY_TYPE, RECORD_TYPE, RECORDS } from '../__mocks__/recordActionsApi';
 import actionsRegistry from '../actionsRegistry';
+import ActionsExecutor from '../handler/ActionsExecutor';
 import recordActions, { DEFAULT_MODEL as GLOBAL_DEFAULT_MODEL } from '../recordActions';
+import actionsApi from '../recordActionsApi';
 import { DetailActionResult, prepareResult } from '../util/actionUtils';
+import { ResultTypes } from '../util/constants';
+
+import DialogManager from '@/components/common/dialogs/Manager';
+import * as util from '@/helpers/util';
 
 jest.mock('../recordActionsApi');
 
@@ -335,5 +339,521 @@ describe('confirmation form after an asynchronous record update', () => {
     const cleared = await recordActions.constructor._getConfirmData(action, params);
     expect(cleared.formData).toEqual({ observers: [], nested: { observers: [] } });
     expect(action.confirm.formAttributes.observers).toBe('${observers[]?id}');
+  });
+});
+
+describe('RecordActions execAsForRecords features, batchContext, cancellation, and RESULTS aggregation', () => {
+  class RecordsOnlyExecutor extends ActionsExecutor {
+    static ACTION_ID = 'records-only-test-executor';
+
+    constructor(handlerImpl = async () => true, defaultModel = {}) {
+      super();
+      this._handlerImpl = handlerImpl;
+      this._defaultModel = defaultModel;
+    }
+
+    async execForRecords(records, action, context) {
+      return this._handlerImpl(records, action, context);
+    }
+
+    getDefaultActionModel() {
+      return this._defaultModel;
+    }
+  }
+
+  class DefaultExecAsForRecordsExecutor extends RecordsOnlyExecutor {
+    static ACTION_ID = 'default-exec-as-for-records-executor';
+
+    constructor() {
+      super(async () => true, {
+        execForQueryConfig: { execAsForRecords: true }
+      });
+    }
+  }
+
+  let currentHandlerImpl;
+
+  beforeAll(() => {
+    actionsRegistry.register(
+      new RecordsOnlyExecutor((records, action, context) => (currentHandlerImpl ? currentHandlerImpl(records, action, context) : true))
+    );
+    actionsRegistry.register(new DefaultExecAsForRecordsExecutor());
+  });
+
+  beforeEach(() => {
+    currentHandlerImpl = null;
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('allows features.execForQuery when execForQueryConfig.execAsForRecords is true in action or defaultModel without console.error, and respects explicit false', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const origGetActions = actionsApi.getActionsForRecords;
+
+    actionsApi.getActionsForRecords = jest.fn().mockResolvedValue({
+      actions: [
+        {
+          id: 'act-from-action',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForQueryConfig: { execAsForRecords: true },
+          features: { execForQuery: true, execForRecords: true }
+        },
+        {
+          id: 'act-from-default-model',
+          type: DefaultExecAsForRecordsExecutor.ACTION_ID,
+          features: { execForQuery: true, execForRecords: true }
+        },
+        {
+          id: 'act-explicitly-disabled',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForQueryConfig: { execAsForRecords: true },
+          features: { execForQuery: false, execForRecords: true }
+        }
+      ],
+      records: [7]
+    });
+
+    try {
+      const res = await recordActions.getActionsForRecords(
+        ['emodel/doc@1'],
+        ['act-from-action', 'act-from-default-model', 'act-explicitly-disabled']
+      );
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(res.forQuery.actions.map(a => a.id)).toEqual(['act-from-action', 'act-from-default-model']);
+      expect(res.forRecords.actions.map(a => a.id)).toEqual(['act-from-action', 'act-from-default-model', 'act-explicitly-disabled']);
+    } finally {
+      actionsApi.getActionsForRecords = origGetActions;
+    }
+  });
+
+  it('execForQueryAsForRecords places _created ascending first without mutating input query.sortBy and aggregates ResultTypes.RESULTS across pages without info(success)', async () => {
+    const infoDialogs = [];
+    jest.spyOn(DialogManager, 'showInfoDialog').mockImplementation(props => {
+      const dialog = { props, hide: jest.fn(), setVisible: jest.fn() };
+      infoDialogs.push(dialog);
+      return dialog;
+    });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: jest.fn() });
+    jest.spyOn(DetailActionResult, 'setStatus').mockResolvedValue({ hide: jest.fn() });
+    jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+
+    const receivedQueries = [];
+    jest.spyOn(Records, 'query').mockImplementation(async q => {
+      receivedQueries.push(JSON.parse(JSON.stringify(q)));
+      if (receivedQueries.length === 1) {
+        return {
+          records: [
+            { id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' },
+            { id: 'emodel/doc@2', _created: '2026-01-01T00:00:00Z' }
+          ],
+          totalCount: 3
+        };
+      }
+      return {
+        records: [{ id: 'emodel/doc@3', _created: '2026-01-02T00:00:00Z' }],
+        totalCount: 3
+      };
+    });
+
+    const seenBatchContexts = [];
+    currentHandlerImpl = async (records, _action, context) => {
+      seenBatchContexts.push(context.batchContext);
+      return {
+        type: ResultTypes.RESULTS,
+        data: {
+          results: records.map(r => ({
+            recordRef: r.id,
+            disp: r.id,
+            status: 'OK',
+            message: ''
+          }))
+        }
+      };
+    };
+
+    const inputSortBy = [
+      { attribute: 'cm:name', ascending: false },
+      { attribute: '_created', ascending: false }
+    ];
+    const inputQuery = {
+      sourceId: 'emodel/doc',
+      language: 'predicate',
+      sortBy: inputSortBy,
+      query: { t: 'eq', att: 'status', val: 'draft' }
+    };
+
+    const result = await recordActions.execForQuery(inputQuery, {
+      id: 'query-agg-act',
+      type: RecordsOnlyExecutor.ACTION_ID,
+      execForRecordsBatchSize: 2,
+      execForQueryConfig: { execAsForRecords: true },
+      config: {}
+    });
+
+    // Input query.sortBy was NOT mutated
+    expect(inputSortBy).toEqual([
+      { attribute: 'cm:name', ascending: false },
+      { attribute: '_created', ascending: false }
+    ]);
+
+    // _created ascending:true is FIRST, duplicate _created removed
+    expect(receivedQueries[0].sortBy).toEqual([
+      { attribute: '_created', ascending: true },
+      { attribute: 'cm:name', ascending: false }
+    ]);
+
+    // Page 2 excludes previously seen records by local IDs (not full recordRefs)
+    expect(receivedQueries[1].query).toEqual({
+      t: 'and',
+      val: [
+        { t: 'eq', att: 'status', val: 'draft' },
+        { att: '_created', t: 'ge', val: '2026-01-01T00:00:00Z' },
+        { t: 'not', val: { t: 'in', att: 'id', val: ['1', '2'] } }
+      ]
+    });
+
+    // Same batchContext shared across pages
+    expect(seenBatchContexts).toHaveLength(2);
+    expect(seenBatchContexts[0]).toBe(seenBatchContexts[1]);
+
+    // Start infoDialog hidden before first execForRecords, and no info('success') shown
+    expect(infoDialogs[0].hide).toHaveBeenCalledTimes(1);
+    expect(infoDialogs.some(d => d.props.title === 'success')).toBe(false);
+
+    // Aggregated RESULTS returned and shown once via DetailActionResult.showResult
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          { recordRef: 'emodel/doc@1', disp: 'emodel/doc@1', status: 'OK', message: '' },
+          { recordRef: 'emodel/doc@2', disp: 'emodel/doc@2', status: 'OK', message: '' },
+          { recordRef: 'emodel/doc@3', disp: 'emodel/doc@3', status: 'OK', message: '' }
+        ]
+      }
+    });
+    expect(showResultSpy).toHaveBeenCalledTimes(1);
+    expect(showResultSpy).toHaveBeenCalledWith(result, expect.any(Object));
+  });
+
+  it('execForQueryAsForRecords stops iterator immediately on batchContext.cancel without fetching next page, updating records, or showing success', async () => {
+    const infoDialogs = [];
+    jest.spyOn(DialogManager, 'showInfoDialog').mockImplementation(props => {
+      const dialog = { props, hide: jest.fn(), setVisible: jest.fn() };
+      infoDialogs.push(dialog);
+      return dialog;
+    });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: jest.fn() });
+    const setStatusSpy = jest.spyOn(DetailActionResult, 'setStatus').mockResolvedValue({ hide: jest.fn() });
+    const updateRecordsSpy = jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+
+    const querySpy = jest.spyOn(Records, 'query').mockResolvedValue({
+      records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }],
+      totalCount: 5
+    });
+
+    currentHandlerImpl = async (_records, _action, context) => {
+      context.batchContext.cancel();
+      return false;
+    };
+
+    const result = await recordActions.execForQuery(
+      {
+        sourceId: 'emodel/doc',
+        language: 'predicate',
+        query: {}
+      },
+      {
+        id: 'query-cancel-act',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        execForQueryConfig: { execAsForRecords: true },
+        config: {}
+      }
+    );
+
+    expect(result).toBe(false);
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    expect(updateRecordsSpy).not.toHaveBeenCalled();
+    expect(showPreviewSpy).not.toHaveBeenCalled();
+    expect(setStatusSpy).not.toHaveBeenCalled();
+    expect(showResultSpy).not.toHaveBeenCalled();
+    expect(infoDialogs.some(d => d.props.title === 'success')).toBe(false);
+  });
+
+  it('execForQueryAsForRecords shows error dialog on page failure without success and handles noResultModal / legacy actions', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const infoDialogs = [];
+    jest.spyOn(DialogManager, 'showInfoDialog').mockImplementation(props => {
+      const dialog = { props, hide: jest.fn(), setVisible: jest.fn() };
+      infoDialogs.push(dialog);
+      return dialog;
+    });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+
+    // 1. Page error -> hides infoDialog, shows error, no success, returns false
+    const querySpy = jest.spyOn(Records, 'query').mockRejectedValueOnce(new Error('HTTP 503'));
+    const errRes = await recordActions.execForQuery(
+      { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+      {
+        id: 'query-err-act',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        execForQueryConfig: { execAsForRecords: true },
+        config: {}
+      }
+    );
+    expect(errRes).toBe(false);
+    expect(infoDialogs[0].hide).toHaveBeenCalledTimes(1);
+    expect(infoDialogs.some(d => d.props.title === 'error' && d.props.text === 'HTTP 503')).toBe(true);
+    expect(infoDialogs.some(d => d.props.title === 'success')).toBe(false);
+    expect(showResultSpy).not.toHaveBeenCalled();
+
+    // 2. noResultModal: true -> returns boolean without info('success') or showResult
+    infoDialogs.length = 0;
+    querySpy.mockResolvedValueOnce({ records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }], totalCount: 1 });
+    currentHandlerImpl = async () => true;
+
+    const silentRes = await recordActions.execForQuery(
+      { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+      {
+        id: 'query-silent-act',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 2,
+        execForQueryConfig: { execAsForRecords: true },
+        config: { noResultModal: true }
+      }
+    );
+    expect(silentRes).toBe(true);
+    expect(infoDialogs.some(d => d.props.title === 'success')).toBe(false);
+    expect(showResultSpy).not.toHaveBeenCalled();
+
+    // 3. Legacy action returning true without noResultModal or RESULTS -> preserves info('success') and returns true
+    infoDialogs.length = 0;
+    querySpy.mockResolvedValueOnce({ records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }], totalCount: 1 });
+    currentHandlerImpl = async () => true;
+
+    const legacyRes = await recordActions.execForQuery(
+      { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+      {
+        id: 'query-legacy-act',
+        name: 'Legacy',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 2,
+        execForQueryConfig: { execAsForRecords: true },
+        config: {}
+      }
+    );
+    expect(legacyRes).toBe(true);
+    expect(infoDialogs.some(d => d.props.title === 'success')).toBe(true);
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('execForRecords byBatch breaks cleanly on batchContext.cancel without corrupting actResult or calling _updateRecords, and preserves boolean returns', async () => {
+    const previewHide = jest.fn();
+    const showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: previewHide });
+    const setStatusSpy = jest.spyOn(DetailActionResult, 'setStatus').mockResolvedValue({ hide: jest.fn() });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const updateRecordsSpy = jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+    jest
+      .spyOn(recordActions, '_getActionAllowedInfoForRecords')
+      .mockImplementation(allowedRecords => ({ allowedRecords, notAllowedRecords: [] }));
+
+    // 1. Cancel on chunk 1 -> chunk 2 never runs, returns false, hides popupExecution, skips _updateRecords & showResult
+    const calls = [];
+    currentHandlerImpl = async (records, _action, context) => {
+      calls.push({ ids: records.map(r => r.id), batchContext: context.batchContext });
+      context.batchContext.cancel();
+      return false;
+    };
+
+    const cancelRes = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+      id: 'batch-cancel-act',
+      type: RecordsOnlyExecutor.ACTION_ID,
+      execForRecordsBatchSize: 1,
+      config: {}
+    });
+
+    expect(cancelRes).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(showPreviewSpy).toHaveBeenCalledTimes(1); // Only initial preview before chunks
+    expect(setStatusSpy).not.toHaveBeenCalled();
+    expect(showResultSpy).not.toHaveBeenCalled();
+    expect(previewHide).toHaveBeenCalledTimes(1);
+    expect(updateRecordsSpy).not.toHaveBeenCalled();
+
+    // 2. Boolean return in byBatch (e.g. noResultModal: true) -> keeps boolean, does NOT turn into { data: { results: [] } }
+    showPreviewSpy.mockClear();
+    showResultSpy.mockClear();
+    previewHide.mockClear();
+    updateRecordsSpy.mockClear();
+
+    const batchContexts = [];
+    currentHandlerImpl = async (records, _action, context) => {
+      batchContexts.push(context.batchContext);
+      return records[0].id === 'emodel/doc@2';
+    };
+
+    const boolRes = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+      id: 'batch-bool-act',
+      type: RecordsOnlyExecutor.ACTION_ID,
+      execForRecordsBatchSize: 1,
+      config: { noResultModal: true }
+    });
+
+    expect(boolRes).toBe(true);
+    expect(batchContexts).toHaveLength(2);
+    expect(batchContexts[0]).toBe(batchContexts[1]);
+    expect(showPreviewSpy).toHaveBeenCalledTimes(1); // Only initial preview
+    expect(showResultSpy).not.toHaveBeenCalled();
+    expect(previewHide).toHaveBeenCalledTimes(1);
+    expect(updateRecordsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('execForRecords byBatch returns false, hides popupExecution, and skips _updateRecords/showResult/timeoutDialog when a subsequent chunk cancels batchContext after chunk 1 wrote RESULTS', async () => {
+    const previewHide = jest.fn();
+    const showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: previewHide });
+    const setStatusSpy = jest.spyOn(DetailActionResult, 'setStatus').mockResolvedValue({ hide: jest.fn() });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const updateRecordsSpy = jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+    const timeoutDialogSpy = jest.spyOn(recordActions.constructor, '_showTimeoutMessageDialog').mockImplementation(() => {});
+    const checkConfirmSpy = jest.spyOn(recordActions.constructor, '_checkConfirmAction');
+    jest
+      .spyOn(recordActions, '_getActionAllowedInfoForRecords')
+      .mockImplementation(allowedRecords => ({ allowedRecords, notAllowedRecords: [] }));
+
+    // 1. Chunk 1 returns RESULTS (with 504 timeout code) without cancelling; chunk 2 cancels batchContext
+    let chunkIndex = 0;
+    currentHandlerImpl = async (records, _action, context) => {
+      chunkIndex += 1;
+      if (chunkIndex === 1) {
+        return {
+          type: ResultTypes.RESULTS,
+          code: 504,
+          data: {
+            results: records.map(r => ({
+              recordRef: r.id,
+              disp: r.id,
+              status: 'ERROR',
+              message: 'Rejected before signing'
+            }))
+          }
+        };
+      }
+
+      context.batchContext.cancel();
+      return false;
+    };
+
+    const res = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2', 'emodel/doc@3'], {
+      id: 'batch-cancel-chunk2-act',
+      type: RecordsOnlyExecutor.ACTION_ID,
+      execForRecordsBatchSize: 1,
+      config: {}
+    });
+
+    expect(res).toBe(false);
+    expect(chunkIndex).toBe(2);
+    expect(previewHide).toHaveBeenCalledTimes(1);
+    expect(updateRecordsSpy).not.toHaveBeenCalled();
+    expect(showResultSpy).not.toHaveBeenCalled();
+    expect(timeoutDialogSpy).not.toHaveBeenCalled();
+
+    // 2. Pre-cancelled batchContext returns false immediately before _checkConfirmAction / showPreviewRecords
+    showPreviewSpy.mockClear();
+    setStatusSpy.mockClear();
+    showResultSpy.mockClear();
+    previewHide.mockClear();
+    updateRecordsSpy.mockClear();
+    checkConfirmSpy.mockClear();
+
+    const preCancelled = {
+      cancelled: true,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+    const preCancelHandler = jest.fn();
+    currentHandlerImpl = preCancelHandler;
+
+    const preCancelRes = await recordActions.execForRecords(
+      ['emodel/doc@1'],
+      {
+        id: 'batch-precancelled-act',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        config: {}
+      },
+      { batchContext: preCancelled }
+    );
+
+    expect(preCancelRes).toBe(false);
+    expect(checkConfirmSpy).not.toHaveBeenCalled();
+    expect(showPreviewSpy).not.toHaveBeenCalled();
+    expect(preCancelHandler).not.toHaveBeenCalled();
+    expect(updateRecordsSpy).not.toHaveBeenCalled();
+    expect(showResultSpy).not.toHaveBeenCalled();
+
+    // 3. Parallel workers: worker 2 cancels batchContext while worker 1 awaits showPreviewRecords -> worker 1 skips setStatus
+    showPreviewSpy.mockReset();
+    setStatusSpy.mockClear();
+    showResultSpy.mockClear();
+    previewHide.mockClear();
+    updateRecordsSpy.mockClear();
+
+    let releaseChunkPreview;
+    const chunkPreviewEntered = new Promise(resolve => {
+      showPreviewSpy.mockImplementation(async (_recs, opts) => {
+        if (opts && opts.forRecords) {
+          resolve();
+          await new Promise(r => {
+            releaseChunkPreview = r;
+          });
+        }
+        return { hide: previewHide };
+      });
+    });
+
+    currentHandlerImpl = async (records, _action, context) => {
+      if (records[0].id === 'emodel/doc@1') {
+        return {
+          type: ResultTypes.RESULTS,
+          data: {
+            results: [{ recordRef: 'emodel/doc@1', disp: 'emodel/doc@1', status: 'OK', message: '' }]
+          }
+        };
+      }
+
+      if (records[0].id === 'emodel/doc@3') {
+        await chunkPreviewEntered;
+        context.batchContext.cancel();
+        releaseChunkPreview();
+        return false;
+      }
+
+      return false;
+    };
+
+    const parallelRes = await recordActions.execForRecords(
+      ['emodel/doc@1', 'emodel/doc@2', 'emodel/doc@3'],
+      {
+        id: 'batch-parallel-cancel-act',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        execForRecordsParallelBatchesCount: 2,
+        config: {}
+      },
+      { fromFeature: 'execForQuery' }
+    );
+
+    expect(parallelRes).toBe(false);
+    expect(setStatusSpy).not.toHaveBeenCalled();
+    expect(updateRecordsSpy).not.toHaveBeenCalled();
+    expect(showResultSpy).not.toHaveBeenCalled();
   });
 });

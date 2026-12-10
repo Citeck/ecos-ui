@@ -73,28 +73,49 @@ class Esign {
   }
 
   /* selects the certificate before the signing request in silentSign */
-  selectCertificate() {
-    return new Promise((resolve, _reject) => {
+  selectCertificate(componentProps = {}) {
+    return new Promise(resolve => {
       const container = document.createElement('div');
+      const root = createRoot(container);
+      let settled = false;
+      let cleanedUp = false;
 
-      const handleSelectCert = selectedCertificate => {
-        this.#onClose(container);
+      const cleanup = () => {
+        if (cleanedUp) {
+          return;
+        }
+        cleanedUp = true;
 
-        return resolve(selectedCertificate);
+        try {
+          root.unmount();
+        } catch (e) {
+          console.error('[EsignService selectCertificate] unmount error', e);
+        }
+
+        if (container.parentNode) {
+          container.parentNode.removeChild(container);
+        }
       };
 
-      this.#root = createRoot(container);
-      this.#root.render(
-        <EsignComponent
-          handleSelectCert={handleSelectCert}
-          recordRefs={['']}
-          onClose={() => {
-            this.#onClose(container);
-          }}
-        />
-      );
+      const finish = selectedCertificate => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(selectedCertificate);
+      };
+
+      const handleSelectCert = selectedCertificate => {
+        finish(selectedCertificate || null);
+      };
+
+      const handleClose = () => {
+        finish(null);
+      };
 
       document.body.appendChild(container);
+      root.render(<EsignComponent {...componentProps} handleSelectCert={handleSelectCert} recordRefs={['']} onClose={handleClose} />);
     });
   }
 
@@ -125,7 +146,9 @@ class Esign {
 
   #onClose = container => {
     this.#root?.unmount();
-    document.body.removeChild(container);
+    if (container && container.parentNode) {
+      container.parentNode.removeChild(container);
+    }
   };
 
   get isApiReady() {

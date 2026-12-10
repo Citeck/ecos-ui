@@ -4,6 +4,48 @@ import get from 'lodash/get';
 import isEmpty from 'lodash/isEmpty';
 import isFunction from 'lodash/isFunction';
 
+function getRecordId(record) {
+  if (!record) {
+    return null;
+  }
+
+  if (typeof record === 'string') {
+    return record;
+  }
+
+  return record.id || record.recordRef || record.nodeRef || null;
+}
+
+function getLocalRecordId(record) {
+  const ref = getRecordId(record);
+  if (typeof ref !== 'string' || !ref) {
+    return null;
+  }
+
+  const localIdDelimIdx = ref.indexOf('@');
+  if (localIdDelimIdx === -1) {
+    return ref;
+  }
+
+  if (localIdDelimIdx === ref.length - 1) {
+    return null;
+  }
+
+  return ref.substring(localIdDelimIdx + 1);
+}
+
+function getBasePredicates(baseQuery) {
+  if (isEmpty(baseQuery)) {
+    return [];
+  }
+
+  if (baseQuery.t === 'and' && Array.isArray(baseQuery.val)) {
+    return cloneDeep(baseQuery.val);
+  }
+
+  return [cloneDeep(baseQuery)];
+}
+
 /**
  * @class
  * @desc Batches of records by a given number are requested
@@ -11,11 +53,13 @@ import isFunction from 'lodash/isFunction';
 class RecordsIterator {
   _page = 1;
   _amountPerIteration;
+  _throwOnError = false;
   _query = null;
   _queryInitial = null;
   _lastDate = null;
+  _lastDateIds = new Set();
+  _lastRecordRef = null;
   _isEnd = false;
-  _skipCount = 0;
 
   /**
    * @param {Object} query
@@ -27,56 +71,111 @@ class RecordsIterator {
     }
 
     this._query = cloneDeep(query);
-    this._queryInitial = query;
-    const { amountPerIteration = 10 } = config || {};
+    this._queryInitial = cloneDeep(query);
+    const { amountPerIteration = 10, throwOnError = false } = config || {};
     this._amountPerIteration = Number(amountPerIteration);
+    this._throwOnError = Boolean(throwOnError);
   }
 
   get pagination() {
     return {
-      skipCount: this._skipCount,
+      skipCount: 0,
       maxItems: this._amountPerIteration,
       page: this._page
     };
+  }
+
+  stop() {
+    this._isEnd = true;
   }
 
   async next() {
     this._query.page = this.pagination;
     const res = await Records.query(this._query, ['_created']).catch(e => {
       console.error(e);
+      if (this._throwOnError) {
+        throw e;
+      }
       return [];
     });
 
+    let isDuplicatePage = false;
+
     if (res.records && res.records.length) {
-      if (this._lastDate === res.records[res.records.length - 1]['_created']) {
-        this._skipCount += this._amountPerIteration;
-      } else {
-        const lastDateRecords = res.records[res.records.length - 1]['_created'];
-        if (lastDateRecords) {
-          this._lastDate = lastDateRecords;
+      const lastRec = res.records[res.records.length - 1];
+      const lastCreated = lastRec && lastRec._created;
+      const lastRecordId = getRecordId(lastRec);
+
+      if (!lastCreated) {
+        this._isEnd = true;
+      } else if (lastCreated === this._lastDate) {
+        let addedNewId = false;
+
+        res.records.forEach(record => {
+          if (record && record._created === this._lastDate) {
+            const localRecordId = getLocalRecordId(record);
+            if (localRecordId && !this._lastDateIds.has(localRecordId)) {
+              this._lastDateIds.add(localRecordId);
+              addedNewId = true;
+            }
+          }
+        });
+
+        if (!addedNewId) {
+          this._isEnd = true;
+          isDuplicatePage = true;
+        } else if (lastRecordId === this._lastRecordRef) {
+          this._isEnd = true;
         }
-        this._skipCount = 0;
-        res.records.forEach(record => record['_created'] && record['_created'] === this._lastDate && this._skipCount++);
+      } else if (lastRecordId && lastRecordId === this._lastRecordRef) {
+        this._isEnd = true;
+      } else {
+        this._lastDate = lastCreated;
+        this._lastDateIds = new Set();
+
+        res.records.forEach(record => {
+          if (record && record._created === this._lastDate) {
+            const localRecordId = getLocalRecordId(record);
+            if (localRecordId) {
+              this._lastDateIds.add(localRecordId);
+            }
+          }
+        });
       }
+
+      this._lastRecordRef = lastRecordId || null;
     }
 
     if (this._lastDate) {
+      const predicates = [
+        ...getBasePredicates(this._queryInitial.query),
+        {
+          att: '_created',
+          t: 'ge',
+          val: this._lastDate
+        }
+      ];
+
+      if (this._lastDateIds.size > 0) {
+        predicates.push({
+          t: 'not',
+          val: {
+            t: 'in',
+            att: 'id',
+            val: Array.from(this._lastDateIds)
+          }
+        });
+      }
+
       this._query.query = {
         t: 'and',
-        val: [
-          ...this._queryInitial.query.val,
-          {
-            att: '_created',
-            t: 'ge',
-            val: this._lastDate
-          }
-        ]
+        val: predicates
       };
     }
 
     this._page++;
 
-    if (!get(res, 'records.length')) {
+    if (isDuplicatePage || !get(res, 'records.length')) {
       return null;
     }
 
@@ -92,7 +191,10 @@ class RecordsIterator {
       const res = await this.next();
 
       if (res && isFunction(callback)) {
-        await callback(res);
+        const callbackRes = await callback(res);
+        if (callbackRes === false) {
+          this._isEnd = true;
+        }
       }
 
       if (!res || (res.records && res.records.length < this._amountPerIteration)) {

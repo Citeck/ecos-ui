@@ -38,6 +38,7 @@ import DownloadCardTemplateAction from './handler/executor/DownloadCardTemplateA
 import DownloadZipAction from './handler/executor/DownloadZipAction';
 import ServerGroupAction from './handler/executor/ServerGroupAction';
 import ServerGroupActionV2 from './handler/executor/ServerGroupActionV2';
+import GroupEsignAction from './handler/executor/GroupEsignAction';
 import MutateAction from './handler/executor/MutateAction';
 import EditTypePermissionsAction from './handler/executor/EditTypePermissionsAction';
 import DebugFormAction from './handler/executor/DebugFormAction';
@@ -77,6 +78,7 @@ export const registerAllActions = () => {
   actionsRegistry.register(new DownloadZipAction());
   actionsRegistry.register(new ServerGroupAction());
   actionsRegistry.register(new ServerGroupActionV2());
+  actionsRegistry.register(new GroupEsignAction());
   actionsRegistry.register(new MutateAction());
   actionsRegistry.register(new EditTypePermissionsAction());
   actionsRegistry.register(new EditPasswordAction());

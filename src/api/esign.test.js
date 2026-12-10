@@ -1,7 +1,9 @@
+import Records from '@citeck/records-core';
+
 import esign from './esign';
+
 import getCadespluginAPI from '@/services/asyncCadesPlugin';
 import ConfigService from '@/services/config/ConfigService';
-import Records from '@citeck/records-core';
 import NotificationManager from '@/services/notifications/NotificationManager';
 
 jest.mock('@/services/asyncCadesPlugin', () => ({ __esModule: true, default: jest.fn() }));
@@ -67,5 +69,41 @@ describe('esign plugin selection and ordinary server signing path', () => {
   it('keeps an unavailable native plugin as a refusal', async () => {
     ConfigService.getValue.mockResolvedValue({ mode: 'off' });
     await expect(esign.getCadespluginApi()).rejects.toThrow();
+  });
+
+  it('throws on Alfresco sendSignedDocument HTTP failure when throwOnError is true while preserving legacy swallow default', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500 });
+
+    await expect(esign.sendSignedDocument({ nodeRef: 'workspace://SpacesStore/1', sign: 'SIG' }, true)).resolves.toBeUndefined();
+    expect(consoleErrorSpy).toHaveBeenCalledTimes(1);
+
+    await expect(
+      esign.sendSignedDocument({ nodeRef: 'workspace://SpacesStore/1', sign: 'SIG' }, true, { throwOnError: true })
+    ).rejects.toThrow('HTTP 500');
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('returns parsed JSON or success object for Alfresco sendSignedDocument when throwOnError is true', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'application/json' },
+        json: async () => ({ success: false, errorString: 'Invalid cert' })
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        headers: { get: () => 'text/plain' }
+      });
+
+    await expect(
+      esign.sendSignedDocument({ nodeRef: 'workspace://SpacesStore/1', sign: 'SIG' }, true, { throwOnError: true })
+    ).resolves.toEqual({ success: false, errorString: 'Invalid cert' });
+
+    await expect(
+      esign.sendSignedDocument({ nodeRef: 'workspace://SpacesStore/1', sign: 'SIG' }, true, { throwOnError: true })
+    ).resolves.toEqual({ success: true });
   });
 });

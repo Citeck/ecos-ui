@@ -32,6 +32,13 @@ import PageTabList from '@/services/pageTabs/PageTabList';
 
 const ACTION_CONTEXT_KEY = '__act_ctx__';
 
+const createBatchContext = () => ({
+  cancelled: false,
+  cancel() {
+    this.cancelled = true;
+  }
+});
+
 const Labels = {
   RECORDS_NOT_ALLOWED_TITLE: 'records-actions.dialog.all-records-not-allowed.title',
   RECORDS_NOT_ALLOWED_TEXT: 'records-actions.dialog.all-records-not-allowed.text',
@@ -53,15 +60,17 @@ export const DEFAULT_MODEL = {
 };
 
 class RecordActions {
-  static _checkExecActionFeature(feature, handler, allowed) {
+  static _checkExecActionFeature(feature, handler, allowed, action = null) {
     if (allowed === false) {
       return false;
     }
 
     if (handler instanceof ActionsExecutor) {
       let proto = Object.getPrototypeOf(handler);
+      const execAsForRecords = feature === 'execForQuery' && Boolean(get(action, 'execForQueryConfig.execAsForRecords'));
+      const effectiveFeature = execAsForRecords ? 'execForRecords' : feature;
 
-      if (proto[feature] === ActionsExecutor.prototype[feature]) {
+      if (proto[effectiveFeature] === ActionsExecutor.prototype[effectiveFeature]) {
         if (allowed === true) {
           console.error("Action executor doesn't allow feature " + feature + '. Handler: ', handler);
         }
@@ -110,12 +119,22 @@ class RecordActions {
         continue;
       }
 
+      const defaultModel = handler.getDefaultActionModel();
+      const resAction = Object.assign({}, DEFAULT_MODEL, defaultModel);
+
+      for (let key in action) {
+        let value = action[key];
+        if (value != null) {
+          resAction[key] = value;
+        }
+      }
+
       let features = action.features ? { ...action.features } : {};
 
       if (handler instanceof ActionsExecutor) {
-        features.execForQuery = RecordActions._checkExecActionFeature('execForQuery', handler, features.execForQuery);
-        features.execForRecord = RecordActions._checkExecActionFeature('execForRecord', handler, features.execForRecord);
-        features.execForRecords = RecordActions._checkExecActionFeature('execForRecords', handler, features.execForRecords);
+        features.execForQuery = RecordActions._checkExecActionFeature('execForQuery', handler, features.execForQuery, resAction);
+        features.execForRecord = RecordActions._checkExecActionFeature('execForRecord', handler, features.execForRecord, resAction);
+        features.execForRecords = RecordActions._checkExecActionFeature('execForRecords', handler, features.execForRecords, resAction);
       } else if (handler instanceof RecordActionsResolver) {
         features = {
           execForQuery: false,
@@ -130,15 +149,6 @@ class RecordActions {
         };
       }
 
-      const defaultModel = handler.getDefaultActionModel();
-      const resAction = Object.assign({}, DEFAULT_MODEL, defaultModel);
-
-      for (let key in action) {
-        let value = action[key];
-        if (value != null) {
-          resAction[key] = value;
-        }
-      }
       resAction[ACTION_CONTEXT_KEY] = {
         recordMask: 1 << idx,
         context
@@ -652,7 +662,8 @@ class RecordActions {
     this._lastExecutionalActionId = action.id;
 
     const ungearedPopups = isQueryRecords;
-    const byBatch = execForRecordsBatchSize && execForRecordsBatchSize > 0;
+    const byBatch = Boolean(execForRecordsBatchSize && execForRecordsBatchSize > 0);
+    const batchContext = get(context, 'batchContext') || createBatchContext();
 
     let withTimeoutError = false;
     let popupExecution = false;
@@ -670,7 +681,7 @@ class RecordActions {
     const chunkedRecords = this._chunkedRecords;
 
     const execution = await (async function () {
-      if (!records || !records.length) {
+      if (batchContext.cancelled || !records || !records.length) {
         return false;
       }
 
@@ -741,7 +752,7 @@ class RecordActions {
       }
 
       const actionContext = action[ACTION_CONTEXT_KEY] ? action[ACTION_CONTEXT_KEY].context || {} : {};
-      const execContext = { ...actionContext, ...context };
+      const execContext = { ...actionContext, ...context, batchContext };
 
       let preResult;
       let actResult;
@@ -758,7 +769,15 @@ class RecordActions {
           let results = {};
 
           for (let i = 0; i < chunks.length; i++) {
+            if (batchContext.cancelled) {
+              break;
+            }
+
             const preResult = await RecordActions._preProcessAction({ records: chunks[i], action, context }, 'execForRecords');
+
+            if (batchContext.cancelled) {
+              break;
+            }
 
             if (preResult.configMerged) {
               action.config = preResult.config;
@@ -770,6 +789,10 @@ class RecordActions {
                 withoutLoader: true,
                 forRecords: get(preResult, 'results', []).map(item => getRef(item))
               });
+
+              if (batchContext.cancelled) {
+                break;
+              }
             }
 
             const filteredRecords = preResult.preProcessedRecords
@@ -794,7 +817,7 @@ class RecordActions {
               });
 
               actResult = {
-                ...(actResult || {}),
+                ...(isObject(actResult) ? actResult : {}),
                 type: get(actResult, 'type', ResultTypes.RESULTS),
                 data: {
                   results: [...get(actResult, 'data.results', []), ...preResult.results]
@@ -805,14 +828,27 @@ class RecordActions {
             }
 
             const result = await handler.execForRecords(filteredRecords, action, execContext);
+
+            if (batchContext.cancelled) {
+              break;
+            }
+
             const error = get(result, 'error');
 
             if (get(result, 'code') === 504) {
               withTimeoutError = true;
             }
 
-            // Cause: https://citeck.atlassian.net/browse/ECOSUI-1578
-            if (error) {
+            if (isBoolean(result)) {
+              if (actResult === undefined || isBoolean(actResult)) {
+                actResult = Boolean(actResult || result);
+              }
+            } else if (!result) {
+              if (actResult === undefined) {
+                actResult = false;
+              }
+            } else if (error) {
+              // Cause: https://citeck.atlassian.net/browse/ECOSUI-1578
               await DetailActionResult.setStatus(chunkedRecords, {
                 ...resultOptions,
                 withoutLoader: true,
@@ -832,7 +868,7 @@ class RecordActions {
               delete result.error;
 
               actResult = {
-                ...(actResult || {}),
+                ...(isObject(actResult) ? actResult : {}),
                 ...(result || {}),
                 type: get(result, 'type', get(actResult, 'type', ResultTypes.RESULTS)),
                 data: {
@@ -856,8 +892,12 @@ class RecordActions {
                 }
               );
 
+              if (batchContext.cancelled) {
+                break;
+              }
+
               actResult = {
-                ...(actResult || {}),
+                ...(isObject(actResult) ? actResult : {}),
                 ...(result || {}),
                 data: {
                   results: [...get(actResult, 'data.results', []), ...get(result, 'data.results', [])]
@@ -934,7 +974,15 @@ class RecordActions {
         actResult = await RecordActions._wrapResultIfRequired(result);
       }
 
-      if (!isBoolean(actResult) && preResult.preProcessedRecords) {
+      if (batchContext.cancelled) {
+        return false;
+      }
+
+      if (actResult === undefined) {
+        actResult = false;
+      }
+
+      if (!isBoolean(actResult) && get(preResult, 'preProcessedRecords')) {
         if (get(actResult, 'error')) {
           RecordActions._showTimeoutMessageDialog(actResult);
         } else {
@@ -951,7 +999,7 @@ class RecordActions {
       ? popupExecution && popupExecution.hide()
       : !ungearedPopups && (await DetailActionResult.showResult(execution, resultOptions));
 
-    if (withTimeoutError) {
+    if (withTimeoutError && !batchContext.cancelled) {
       RecordActions._showTimeoutMessageDialog();
     }
 
@@ -1087,7 +1135,7 @@ class RecordActions {
    * @param {RecActionWithCtx} action
    * @param {Object} context
    */
-  async execForQueryAsForRecords(query, action, context) {
+  async execForQueryAsForRecords(query, action, context = {}) {
     let processedCount = 0;
     let numberIteration = 0;
     let dataTotalCount = 0;
@@ -1100,32 +1148,35 @@ class RecordActions {
 
     const info = (title, text, isEnd) => DialogManager.showInfoDialog({ title, text, onClose: () => !isEnd && handleInfo() });
 
-    info('group-action.message.started', 'group-action.label.fetch-data', true);
+    const hideDialog = dialog => {
+      if (dialog && isFunction(dialog.hide)) {
+        dialog.hide();
+      } else if (dialog && isFunction(dialog.setVisible)) {
+        dialog.setVisible(false);
+      }
+    };
+
+    const infoDialog = info('group-action.message.started', 'group-action.label.fetch-data', true);
 
     if (query.language !== 'predicate') {
+      hideDialog(infoDialog);
       info('error', 'record-action.msg.error.text');
       return false;
     }
 
     const { page, ...preparedQuery } = query;
     const { confirm, ...preparedAction } = action;
-    const preparedContext = { ...context, fromFeature: 'execForQuery' };
+    const batchContext = get(context, 'batchContext') || createBatchContext();
+    const preparedContext = { ...context, fromFeature: 'execForQuery', batchContext };
+    const noResultModal = Boolean(get(preparedAction, 'config.noResultModal'));
 
-    const sortByQuery = preparedQuery.sortBy || [];
-    const created = sortByQuery.find(param => param.attribute === '_created');
-    if (created) {
-      created.ascending = true;
-    }
-
-    const sortByQueryCreated = created
-      ? [...sortByQuery]
-      : [
-          ...sortByQuery,
-          {
-            attribute: '_created',
-            ascending: true
-          }
-        ];
+    const sortByQueryCreated = [
+      {
+        attribute: '_created',
+        ascending: true
+      },
+      ...(preparedQuery.sortBy || []).filter(p => p && p.attribute !== '_created')
+    ];
 
     const queryBody = {
       ...preparedQuery,
@@ -1133,7 +1184,8 @@ class RecordActions {
     };
 
     const iterator = new RecordsIterator(queryBody, {
-      amountPerIteration: preparedAction.execForRecordsBatchSize
+      amountPerIteration: preparedAction.execForRecordsBatchSize,
+      throwOnError: true
     });
 
     const convertData = data => {
@@ -1146,29 +1198,94 @@ class RecordActions {
       return result;
     };
 
+    const aggregatedResults = [];
+    let hasResultsType = false;
+    let hasBooleanSuccess = false;
+    let hasLoadError = false;
+    let loadError = null;
+    let infoDialogHidden = false;
+    let progressInfoDialog = null;
+
+    const hideStartInfoDialog = () => {
+      if (!infoDialogHidden) {
+        infoDialogHidden = true;
+        hideDialog(infoDialog);
+      }
+    };
+
     const callback = async data => {
+      if (batchContext.cancelled) {
+        iterator.stop();
+        return false;
+      }
+
       processedCount += data.records.length;
 
       if (numberIteration === 0) {
         dataTotalCount = data.totalCount;
       }
 
-      await this.execForRecords(convertData(data.records), preparedAction, preparedContext);
+      hideStartInfoDialog();
 
-      showProcess &&
-        info(
+      const pageResult = await this.execForRecords(convertData(data.records), preparedAction, preparedContext);
+
+      if (batchContext.cancelled) {
+        iterator.stop();
+        return false;
+      }
+
+      if (get(pageResult, 'type') === ResultTypes.RESULTS && Array.isArray(get(pageResult, 'data.results'))) {
+        hasResultsType = true;
+        aggregatedResults.push(...pageResult.data.results);
+      } else if (pageResult === true) {
+        hasBooleanSuccess = true;
+      }
+
+      if (showProcess && !noResultModal && !hasResultsType) {
+        progressInfoDialog = info(
           t('group-action.message.in-progress', { name: action.name }),
           t('group-action.message.processed', { total: dataTotalCount, count: processedCount }),
           dataTotalCount === processedCount
         );
+      }
 
       numberIteration++;
     };
 
     try {
       await iterator.iterate(callback);
+    } catch (e) {
+      hasLoadError = true;
+      loadError = e;
     } finally {
       this._clearRecordsCollection();
+      hideStartInfoDialog();
+      hideDialog(progressInfoDialog);
+    }
+
+    if (hasLoadError) {
+      DialogManager.showInfoDialog({
+        title: 'error',
+        text: (loadError && loadError.message) || 'record-action.msg.error.text'
+      });
+      return false;
+    }
+
+    if (batchContext.cancelled) {
+      return false;
+    }
+
+    if (hasResultsType) {
+      return {
+        type: ResultTypes.RESULTS,
+        data: {
+          results: aggregatedResults
+        }
+      };
+    }
+
+    if (noResultModal) {
+      return hasBooleanSuccess;
     }
 
     info('success', t('group-action.message.done-name', { action: action.name }), true);

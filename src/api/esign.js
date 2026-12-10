@@ -120,26 +120,46 @@ class EsignApi {
     return await this.cadespluginApi.verifyBase64(signedMessage, signedDocument);
   };
 
-  sendSignedDocument = async (body = {}, hasAlfresco = null) => {
+  sendSignedDocument = async (body = {}, hasAlfresco = null, options = {}) => {
     if (hasAlfresco === null) {
       hasAlfresco = await ConfigService.getValue(ALFRESCO_ENABLED);
     }
 
+    const throwOnError = Boolean(options && options.throwOnError);
+
     if (hasAlfresco) {
-      return fetch(`${PROXY_URI}acm/digitalSignaturePut`, {
+      const request = fetch(`${PROXY_URI}acm/digitalSignaturePut`, {
         method: 'POST',
         credentials: 'include',
         body: JSON.stringify(body)
-      })
-        .then(response => {
-          if (!response.ok) {
-            throw new Error();
-          }
+      }).then(async response => {
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        if (!throwOnError) {
           return;
-        })
-        .catch(error => {
-          console.error(error);
-        });
+        }
+
+        const contentType =
+          response.headers && typeof response.headers.get === 'function' ? response.headers.get('content-type') || '' : '';
+        if (typeof response.json === 'function' && (!contentType || contentType.includes('application/json'))) {
+          const parsed = await response.json().catch(() => null);
+          if (parsed && typeof parsed === 'object') {
+            return parsed;
+          }
+        }
+
+        return { success: true };
+      });
+
+      if (throwOnError) {
+        return request;
+      }
+
+      return request.catch(error => {
+        console.error(error);
+      });
     }
 
     const rec = Records.get(EDI_REQUEST.PUT_DIGITAL_SIGNATURE + '?alias=' + body.nodeRef.split('@')[1]);

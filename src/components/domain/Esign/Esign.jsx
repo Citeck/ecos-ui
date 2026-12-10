@@ -22,6 +22,10 @@ class EsignComponent extends Component {
     onSigned: PropTypes.func,
     onClose: PropTypes.func,
     /**
+     * callback function to select a certificate without signing immediately
+     */
+    handleSelectCert: PropTypes.func,
+    /**
      * callback function to call before signing
      */
     onBeforeSigning: PropTypes.func
@@ -49,9 +53,15 @@ class EsignComponent extends Component {
   constructor(props) {
     super(props);
 
+    this._isUnmounted = false;
+    this._isClosed = false;
     this.state.isOpen = true;
 
     Esign.init(props.recordRefs).then(this.serviceInitialized).catch(this.setError);
+  }
+
+  componentWillUnmount() {
+    this._isUnmounted = true;
   }
 
   get hasErrors() {
@@ -61,6 +71,10 @@ class EsignComponent extends Component {
   }
 
   setError = ({ messageTitle, messageDescription, errorType, formattedError }) => {
+    if (this._isUnmounted) {
+      return;
+    }
+
     let descriptionClassNames = '';
     let modalClass = '';
     let buttons;
@@ -111,7 +125,8 @@ class EsignComponent extends Component {
       error: formattedError,
       buttons,
       modalClass,
-      descriptionClassNames
+      descriptionClassNames,
+      onClose: this.handleCloseModal
     });
   };
 
@@ -127,14 +142,26 @@ class EsignComponent extends Component {
   };
 
   setCertificates = certificates => {
+    if (this._isUnmounted) {
+      return;
+    }
+
     this.setState({ certificates });
   };
 
   setSignatures = signatures => {
+    if (this._isUnmounted) {
+      return;
+    }
+
     this.setState({ signatures });
   };
 
   serviceInitialized = cadespluginApi => {
+    if (this._isUnmounted) {
+      return;
+    }
+
     this.getCertificates(this.props.thumbprints);
     this.setState({
       isFetchingApi: false,
@@ -144,7 +171,17 @@ class EsignComponent extends Component {
   };
 
   handleCloseModal = () => {
-    this.setState({ isOpen: false }, this.props.onClose);
+    if (this._isClosed) {
+      return;
+    }
+
+    this._isClosed = true;
+
+    if (!this._isUnmounted) {
+      this.setState({ isOpen: false });
+    }
+
+    this.props.onClose();
   };
 
   handleGoToPlugin = () => {
@@ -152,7 +189,12 @@ class EsignComponent extends Component {
   };
 
   handleSignDocument = async selectedCertificate => {
-    const { onBeforeSigning, recordRefs } = this.props;
+    const { onBeforeSigning, recordRefs, handleSelectCert } = this.props;
+
+    if (isFunction(handleSelectCert)) {
+      handleSelectCert(selectedCertificate);
+      return;
+    }
 
     this.setState({ isLoading: true, selectedCertificate });
 
