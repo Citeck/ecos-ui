@@ -16,6 +16,8 @@ const originalOnSubmissionError = Webform.prototype.onSubmissionError;
 const originalSubmit = Webform.prototype.submit;
 const originalSubmitForm = Webform.prototype.submitForm;
 const originalBuild = Webform.prototype.build;
+const originalOnChange = Webform.prototype.onChange;
+const originalDestroy = Webform.prototype.destroy;
 const originalPropertyLoading = Object.getOwnPropertyDescriptor(Webform.prototype, 'loading');
 const originalSetLanguage = Object.getOwnPropertyDescriptor(Webform.prototype, 'language');
 
@@ -235,6 +237,9 @@ Webform.prototype.onSubmissionError = function (error) {
 };
 
 Webform.prototype.onSubmit = function (submission, saved) {
+  // Record the throttle timestamp only once client validation / beforeSubmit / customValidation
+  // have passed and the submission is actually handed off (COREDEV-840).
+  this.previSubmitTime = Date.now();
   this.submitActionDone = true;
   this.submitting = false;
   this.setPristine(true);
@@ -285,12 +290,50 @@ Webform.prototype.onSubmit = function (submission, saved) {
   });
 };
 
+Webform.prototype.cancelPendingSubmit = function () {
+  if (this._pendingSubmit) {
+    this._pendingSubmit.cancel();
+  }
+};
+
+Webform.prototype.onChange = function (flags, changed) {
+  // Cancel a delayed throttle timer when the user modifies form data so it cannot
+  // auto-submit stale options later (COREDEV-840). Do not cancel while in the
+  // `changing` phase (which is waiting for pre-submit edits to finish) or when
+  // flushing the one pre-submit change that was already in flight for forceChanging.
+  if (changed && this._pendingSubmit && this._pendingSubmit.phase === 'throttle') {
+    if (this._pendingSubmit.awaitingPreSubmitChange) {
+      this._pendingSubmit.awaitingPreSubmitChange = false;
+    } else {
+      this.cancelPendingSubmit();
+    }
+  }
+
+  return originalOnChange.call(this, flags, changed);
+};
+
+Webform.prototype.destroy = function (...args) {
+  // Base.prototype.clear() invokes destroy() during render()/redraw()/setForm() with `_isClearing = true`;
+  // only cancel a pending submit on real teardown.
+  if (!this._isClearing) {
+    this.cancelPendingSubmit();
+  }
+
+  return originalDestroy.call(this, ...args);
+};
+
 Webform.prototype.ecosButtonSubmit = function () {
   return this.submit(false, { state: get(this, 'component.state') || 'submitted' }, true);
 };
 
 Webform.prototype.submit = function (before, options, forceChanging) {
   const form = this;
+
+  // Cancel any earlier queued submit timer before scheduling this one so a stale
+  // throttled call (e.g. `state: 'submitted'`) cannot fire after a newer click
+  // such as `state: 'draft'` (COREDEV-840).
+  form.cancelPendingSubmit();
+
   const originalSubmission = cloneDeep(this.submission || {});
   const originalSubmissionData = originalSubmission.data || {};
 
@@ -309,8 +352,44 @@ Webform.prototype.submit = function (before, options, forceChanging) {
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const clearPending = () => {
+      if (pending.timerId !== null) {
+        window.clearTimeout(pending.timerId);
+        pending.timerId = null;
+      }
+
+      if (form._pendingSubmit === pending) {
+        form._pendingSubmit = null;
+      }
+    };
+
+    const pending = {
+      timerId: null,
+      phase: 'changing',
+      awaitingPreSubmitChange: false,
+      cancel: () => {
+        if (settled) {
+          return;
+        }
+
+        settled = true;
+        clearPending();
+        // Reject with `false` — Formio's silent-cancel sentinel (`submitButton` and Button.js ignore `e === false`).
+        reject(false);
+      }
+    };
+
+    form._pendingSubmit = pending;
+
     const callSubmit = () => {
-      form.previSubmitTime = new Date().getTime();
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      clearPending();
 
       for (let [key] of Object.entries(originalSubmissionData)) {
         const component = form.getComponent(key);
@@ -329,10 +408,16 @@ Webform.prototype.submit = function (before, options, forceChanging) {
       originalSubmit.call(form, before, options).then(resolve).catch(reject);
     };
 
-    let fireSubmit = finishTime => {
+    const fireSubmit = finishTime => {
+      if (settled) {
+        return;
+      }
+
       if (form.changing && !forceChanging) {
         if (new Date().getTime() < finishTime) {
-          setTimeout(() => {
+          pending.phase = 'changing';
+          pending.timerId = window.setTimeout(() => {
+            pending.timerId = null;
             fireSubmit(finishTime);
           }, 300);
         } else {
@@ -340,10 +425,21 @@ Webform.prototype.submit = function (before, options, forceChanging) {
           callSubmit();
         }
       } else {
-        const diff = Date.now() - form.previSubmitTime;
-        const timeout = diff === 0 || diff > SUBMIT_FORM_TIMEOUT ? 0 : SUBMIT_FORM_TIMEOUT - Math.floor(diff / 1000) * 1000;
+        const hasPrevSubmit = Boolean(form.__previSubmitTime);
+        const diff = hasPrevSubmit ? Date.now() - form.previSubmitTime : 0;
+        const timeout =
+          !hasPrevSubmit || diff < 0 || diff >= SUBMIT_FORM_TIMEOUT ? 0 : SUBMIT_FORM_TIMEOUT - Math.floor(diff / 1000) * 1000;
 
-        window.setTimeout(() => {
+        pending.phase = timeout > 0 ? 'throttle' : 'immediate';
+        pending.awaitingPreSubmitChange = timeout > 0 && Boolean(form.changing);
+        pending.timerId = window.setTimeout(() => {
+          pending.timerId = null;
+
+          if (pending.phase === 'throttle' && !pending.awaitingPreSubmitChange && form.changing) {
+            pending.cancel();
+            return;
+          }
+
           callSubmit();
         }, timeout);
       }
