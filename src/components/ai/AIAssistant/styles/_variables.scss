@@ -1,5 +1,12 @@
 // AI Assistant CSS Variables and Constants
 
+// `$ai-assistant-z-index` lives in the shared constants (App.scss reads it too). Imported here and
+// not left to index.scss: `AIQuickActions/styles/_ai-quick-actions.scss` reaches this file through
+// `_mixins.scss` without ever importing the constants. The file emits no CSS rules of its own.
+// A relative path, not `@/`: `src/testUtils/cssCascade.js` compiles stylesheets with plain sass and
+// rewrites the alias only in the root file, never in the files it imports.
+@import '../../../../styles/constants';
+
 // Chat dimensions - Mobile First
 $chat-default-width: 100%;
 $chat-default-height: 100%;
@@ -10,7 +17,11 @@ $chat-max-height: 600px;
 $chat-desktop-width: 380px;
 $chat-desktop-height: 600px;
 $chat-border-radius: 10px;
-$chat-z-index: 100000;
+$chat-z-index: $ai-assistant-z-index;
+// Behind a page modal (`useModalStacking`): right under the lowest modal layer — `EcosModal` gives its
+// container 1050 by default (the form builder 9000) and draws the dimmed backdrop inside it, so the
+// assistant ends up dimmed with the page and every modal stays above it.
+$chat-behind-modal-z-index: 1049;
 
 // Breakpoints
 $mobile-small: 320px;

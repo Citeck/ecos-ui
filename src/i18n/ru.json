@@ -2800,6 +2800,8 @@
   "ai-assistant.chat.restored-conversation-notice": "Продолжается прежний разговор: его сообщения здесь не показаны, но ассистент их помнит. Чтобы начать заново, нажмите «Очистить контекст» — кнопку с корзиной у поля ввода.",
   "ai-assistant.header.minimize": "Свернуть",
   "ai-assistant.header.expand": "Развернуть",
+  "ai-assistant.header.maximize": "Развернуть на весь экран",
+  "ai-assistant.header.restore-size": "Восстановить размер",
   "ai-assistant.header.close": "Закрыть",
   "ai-assistant.button.open": "Открыть Citeck AI",
   "ai-assistant.tabs.universal": "Универсальный помощник",

@@ -188,6 +188,11 @@ $scroll-size: 6px;
 $scroll-border-radius: 3px;
 $scroll-z-index: 30;
 
+// The AI assistant window (`.ai-assistant-resizable`, a body-level portal) sits above the page and its
+// modals. The app header lifts itself one step above it while one of its dropdowns is open
+// (`.app-header` in App.scss), so both have to read the value from here.
+$ai-assistant-z-index: 100000;
+
 $z-index: (
   document-widget-resizer: auto,
   draggable-tree-item: 10000

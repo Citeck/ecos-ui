@@ -55,6 +55,21 @@
 
   &-header {
     z-index: 906;
+
+    // COREDEV-847: the AI assistant window is a body-level portal above everything on the page,
+    // this header included, so a header popup opened over it was cut by the window: the lower items
+    // of the user menu («Выйти») and the right-hand column of the workspace panel could not be
+    // clicked. The header cannot stay above the window for good — it would then rise over modal
+    // backdrops too — so it is lifted only while one of its popups is actually open:
+    // - user, settings, create, language and search results are reactstrap `Dropdown`s;
+    // - the workspace panel (`WorkspaceSidebar`, rendered by `Workspaces.tsx` inside the header) is
+    //   a fixed overlay that is mounted only while open.
+    // Not while a modal is open (reactstrap's `Modal` puts `modal-open` on the body): the workspace
+    // panel stays open under the «create workspace» form it launches, and the user menu stays open
+    // under «О платформе» — lifted, the header would bury the modal (z-index 1050) under its popup.
+    body:not(.modal-open) &:has(.dropdown-menu.show, .citeck-workspace-sidebar) {
+      z-index: $ai-assistant-z-index + 1;
+    }
   }
 
   &-content {

@@ -4,9 +4,12 @@ import aiAssistantService from '../AIAssistantService';
 
 /**
  * Hook for managing AI Assistant window state (open/minimized)
+ * @param {Object} [options]
+ * @param {React.MutableRefObject<boolean>} [options.behindModalRef] - true while a page modal is in
+ *   front of the panel (`useModalStacking`); Escape then belongs to that modal, not to the panel
  * @returns {Object} Window management state and handlers
  */
-const useWindowManagement = () => {
+const useWindowManagement = ({ behindModalRef } = {}) => {
   const [isOpen, setIsOpen] = useState(aiAssistantService.isOpen);
   const [isMinimized, setIsMinimized] = useState(aiAssistantService.isMinimized);
 
@@ -27,7 +30,9 @@ const useWindowManagement = () => {
   // Handle Escape key to close
   useEffect(() => {
     const handleKeyDown = e => {
-      if (e.key === 'Escape' && isOpen) {
+      // COREDEV-847: Escape closes only the window in front. Behind a modal the panel leaves the key
+      // to it — the modal closes itself on `keyup` while the focus is inside it.
+      if (e.key === 'Escape' && isOpen && !behindModalRef?.current) {
         handleClose();
       }
     };

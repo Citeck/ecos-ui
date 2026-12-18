@@ -241,6 +241,25 @@
     @include tooltip(bottom);
   }
 
+  // COREDEV-847: the full-screen button sits right before `__close`, and its Russian label
+  // («Развернуть на весь экран», ~165px) is wider than twice the distance to the panel's right
+  // edge, so a centred bubble is cut by the panel's `overflow: hidden`. Anchored to the button's
+  // right edge like `__close`. It is never rendered while minimized, so the upward flip of the
+  // minimized bar does not concern it.
+  &__maximize {
+    &::after {
+      left: auto;
+      right: 0;
+      transform: translateX(0);
+    }
+
+    &::before {
+      left: auto;
+      right: $spacing-md;
+      transform: translateX(0);
+    }
+  }
+
   &__export-dropdown {
     position: absolute;
     top: 100%;
@@ -400,6 +419,41 @@
       box-sizing: border-box;
     }
   }
+}
+
+// COREDEV-847: full screen. The window fills the viewport below the application header — `top` is
+// set inline from the header's measured bottom edge (useAppHeaderOffset) — so the header and its
+// menus stay reachable; a menu opened over the window lifts the header above it (App.scss). The
+// ResizableBox keeps its stored size in its inline style, which is what restoring returns to, so it
+// is overridden here rather than resized.
+.ai-assistant-resizable.ai-assistant-resizable--maximized {
+  @media (min-width: $tablet) {
+    left: 0;
+    right: 0;
+    bottom: 0;
+
+    .react-resizable {
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    .ai-assistant-chat {
+      border-radius: 0;
+      // The panel's header is painted in the application header's colour and now sits right under
+      // it — without a rule the two read as one double-height header.
+      border-top: 1px solid rgba(0, 0, 0, 0.12);
+    }
+
+    .ai-assistant-chat__header {
+      border-radius: 0;
+    }
+  }
+}
+
+// COREDEV-847: a page modal opened over the assistant is in front of it until the assistant is
+// pressed again (useModalStacking). Placed after the full-screen rule so it wins in that mode too.
+.ai-assistant-resizable.ai-assistant-resizable--behind-modal {
+  z-index: $chat-behind-modal-z-index;
 }
 
 // BPMN Editor AI button

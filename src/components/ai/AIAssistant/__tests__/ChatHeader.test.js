@@ -220,3 +220,67 @@ describe('Export button', () => {
     expect(container.querySelector('.ai-assistant-chat__export-dropdown')).toBeNull();
   });
 });
+
+// COREDEV-847: the full-screen toggle next to «Свернуть» and «Закрыть».
+describe('ChatHeader full-screen button', () => {
+  const baseProps = {
+    isMinimized: false,
+    onMinimize: jest.fn(),
+    onClose: jest.fn()
+  };
+
+  const getMaximizeButton = container => container.querySelector('.ai-assistant-chat__maximize');
+
+  it('is not rendered without onToggleMaximize (the chat leaves it out on mobile)', () => {
+    const { container } = render(<ChatHeader {...baseProps} />);
+    expect(getMaximizeButton(container)).toBeNull();
+  });
+
+  it('is not rendered while the window is minimized', () => {
+    const { container } = render(<ChatHeader {...baseProps} isMinimized onToggleMaximize={jest.fn()} />);
+    expect(getMaximizeButton(container)).toBeNull();
+  });
+
+  it('offers full screen with an accessible name and the expand icon when not maximized', () => {
+    const { container } = render(<ChatHeader {...baseProps} onToggleMaximize={jest.fn()} />);
+    const button = screen.getByRole('button', { name: 'ai-assistant.header.maximize' });
+
+    expect(button).toBe(getMaximizeButton(container));
+    expect(button.getAttribute('data-tooltip')).toBe('ai-assistant.header.maximize');
+    // The label alone says the state: `aria-pressed` next to a label that changes would announce it twice.
+    expect(button.hasAttribute('aria-pressed')).toBe(false);
+    expect(button.querySelector('.fa-expand')).not.toBeNull();
+  });
+
+  it('offers restoring the size with the compress icon when maximized', () => {
+    render(<ChatHeader {...baseProps} isMaximized onToggleMaximize={jest.fn()} />);
+    const button = screen.getByRole('button', { name: 'ai-assistant.header.restore-size' });
+
+    expect(button.getAttribute('data-tooltip')).toBe('ai-assistant.header.restore-size');
+    expect(button.querySelector('.fa-compress')).not.toBeNull();
+  });
+
+  it('calls onToggleMaximize on click and leaves minimize and close alone', () => {
+    const onToggleMaximize = jest.fn();
+    const onMinimize = jest.fn();
+    const onClose = jest.fn();
+    render(<ChatHeader {...baseProps} onMinimize={onMinimize} onClose={onClose} onToggleMaximize={onToggleMaximize} />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'ai-assistant.header.maximize' }));
+
+    expect(onToggleMaximize).toHaveBeenCalledTimes(1);
+    expect(onMinimize).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('sits between the minimize and the close buttons', () => {
+    const { container } = render(<ChatHeader {...baseProps} onToggleMaximize={jest.fn()} />);
+    const buttons = [...container.querySelectorAll('.ai-assistant-chat__header-actions > button')];
+
+    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
+      'ai-assistant.header.minimize',
+      'ai-assistant.header.maximize',
+      'ai-assistant.header.close'
+    ]);
+  });
+});

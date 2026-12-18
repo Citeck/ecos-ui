@@ -19,11 +19,14 @@ import {
 import { AI_INTENTS, EDITOR_CONTEXT_HANDLERS, TAB_TYPES, getScriptContextLabel } from './constants';
 import { exportChat } from './exportChatHistory';
 import {
+  getChatBoxSize,
+  useAppHeaderOffset,
   useChatResize,
   useFileUpload,
   useWindowManagement,
   useAdditionalContext,
   useAutocomplete,
+  useModalStacking,
   useUniversalChat,
   useContextualChat,
   useEmailSend
@@ -83,16 +86,38 @@ const AIAssistantChat = () => {
   const setMessageRef = useRef(null);
 
   // Custom hooks
-  const { isOpen, isMinimized, isVisible, handleClose: baseHandleClose, handleMinimize } = useWindowManagement();
-  const { chatSize, handleResize } = useChatResize();
+  // Created before the hooks: `useWindowManagement` reads it in its Escape handler and
+  // `useModalStacking`, which needs the open state from the former, keeps it current.
+  const behindModalRef = useRef(false);
+  const { isOpen, isMinimized, isVisible, handleClose: baseHandleClose, handleMinimize } = useWindowManagement({ behindModalRef });
+  const { chatSize, handleResize, isMaximized, toggleMaximize } = useChatResize();
+  // Full screen is a desktop layout of the resizable window: on mobile the panel already fills the
+  // screen, and minimized it is the 50px bar in the corner whatever mode it will return to.
+  const isFullScreen = isMaximized && !isMinimized && !isMobile;
+  const appHeaderOffset = useAppHeaderOffset(isFullScreen);
+  const boxSize = getChatBoxSize(chatSize, isMinimized);
+  // Set once the active tab's input is known (below); the stacking hook focuses it on bringing the
+  // assistant forward.
+  const focusInputRef = useRef(null);
+  const { isBehindModal, frontZIndex, bringToFront } = useModalStacking({
+    chatRef,
+    isOpen,
+    isVisible,
+    isFullScreen,
+    enabled: !isMobile,
+    behindModalRef,
+    focusInputRef
+  });
 
   // Context added callback - switches to universal tab and focuses
   const handleContextEvent = useCallback(() => {
+    // The input is about to take the focus: behind a modal, typing would go into a hidden window.
+    bringToFront();
     setActiveTab(TAB_TYPES.UNIVERSAL);
     setTimeout(() => {
       universalTextareaRef.current?.focus();
     }, 50);
-  }, []);
+  }, [bringToFront]);
 
   // Wrapper function that uses ref to access setMessage after it's available
   const setMessageWrapper = useCallback(value => {
@@ -178,6 +203,7 @@ const AIAssistantChat = () => {
   // Current chat based on active tab
   const currentChat = activeTab === TAB_TYPES.UNIVERSAL ? universalChatHook : contextualChatHook;
   const currentTextareaRef = activeTab === TAB_TYPES.UNIVERSAL ? universalTextareaRef : contextualTextareaRef;
+  focusInputRef.current = () => currentTextareaRef.current?.focus({ preventScroll: true });
 
   // Markdown components - memoized
   const markdownComponents = useMemo(
@@ -625,6 +651,8 @@ const AIAssistantChat = () => {
         <ChatHeader
           isMinimized={isMinimized}
           onMinimize={handleMinimize}
+          isMaximized={isMaximized}
+          onToggleMaximize={isMobile ? undefined : toggleMaximize}
           onClose={handleClose}
           agentStatus={universalChatHook.agentStatus}
           selectedAgent={universalChatHook.selectedAgent}
@@ -732,13 +760,22 @@ const AIAssistantChat = () => {
 
   // On desktop/tablet, render with resizable box
   return (
-    <div className="ai-assistant-resizable">
+    // Full screen keeps the very same tree — only a class and the top offset change, and the
+    // ResizableBox's own size is overridden in CSS — so nothing below remounts: the conversation,
+    // the draft in the input and the attached files survive both directions of the switch.
+    <div
+      className={classNames('ai-assistant-resizable', {
+        'ai-assistant-resizable--maximized': isFullScreen,
+        'ai-assistant-resizable--behind-modal': isBehindModal
+      })}
+      style={{ ...(isFullScreen && { top: appHeaderOffset }), ...(frontZIndex && { zIndex: frontZIndex }) }}
+    >
       <ResizableBox
-        width={chatSize.width}
-        height={isMinimized ? 50 : chatSize.height}
+        width={boxSize.width}
+        height={boxSize.height}
         minConstraints={[300, 300]}
         onResize={handleResize}
-        resizeHandles={isMinimized ? NO_RESIZE_HANDLES : CORNER_RESIZE_HANDLE}
+        resizeHandles={isMinimized || isFullScreen ? NO_RESIZE_HANDLES : CORNER_RESIZE_HANDLE}
       >
         {chatContent}
       </ResizableBox>

@@ -2872,6 +2872,8 @@
   "ai-assistant.chat.restored-conversation-notice": "The previous conversation continues: its messages are not shown here, but the assistant remembers them. To start over, click \"Clear context\", the trash button by the input field.",
   "ai-assistant.header.minimize": "Minimize",
   "ai-assistant.header.expand": "Expand",
+  "ai-assistant.header.maximize": "Expand to full screen",
+  "ai-assistant.header.restore-size": "Restore size",
   "ai-assistant.header.close": "Close",
   "ai-assistant.button.open": "Open Citeck AI",
   "ai-assistant.tabs.universal": "Universal assistant",
