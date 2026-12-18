@@ -23,6 +23,7 @@ import ConfigService, {
 
 import { CommonApi } from './common';
 
+import { scheduleSessionEndOnLogout as scheduleAIChatEndOnLogout } from '@/components/ai/AIAssistant/chatSessionStorage';
 import { uploadContent } from '@/helpers/chunkedUpload';
 import { getWorkspaceId } from '@/helpers/urls';
 import { allowedLanguages, LANGUAGE_EN } from '@/i18n/lang';
@@ -271,6 +272,7 @@ export class AppApi extends CommonApi {
     const DEF_LOGOUT = `/logout`;
 
     if (customLogoutAction != null) {
+      scheduleAIChatEndOnLogout();
       customLogoutAction();
       return;
     }
@@ -287,6 +289,8 @@ export class AppApi extends CommonApi {
       .catch(() => DEF_LOGOUT);
 
     if (url) {
+      // Not armed when no logout URL is found: the user stays logged in on this page then
+      scheduleAIChatEndOnLogout();
       // A top-level navigation, not a fetch: with an external IdP (e.g. ADFS behind Keycloak) the logout
       // redirects through the IdP's sign-out page, which a fetch cannot complete, so the Keycloak session survives
       window.location.assign(url);

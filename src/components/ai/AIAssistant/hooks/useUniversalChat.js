@@ -3,7 +3,15 @@ import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 
 import editorContextService from '../EditorContextService';
 import { fetchAiStatus } from '../aiRequestPolling';
-import { loadSession, saveSession, clearActiveRequestId, clearSession, markRequestCompleted } from '../chatSessionStorage';
+import {
+  CHAT_LOGOUT_STORAGE_KEY,
+  consumeSessionEndedByLogout,
+  loadSession,
+  saveSession,
+  clearActiveRequestId,
+  clearSession,
+  markRequestCompleted
+} from '../chatSessionStorage';
 import {
   AI_INTENTS,
   MESSAGE_TYPES,
@@ -625,6 +633,11 @@ const useUniversalChat = (options = {}) => {
   // on a request that may still be running, so that reopening the panel picks that request back up.
   const isRequestRestoredRef = useRef(false);
 
+  // Bumped when the user starts a turn — a sent question or a clicked action. The restore of a
+  // finished request (the effect further down) compares it to tell whether its answer is still the
+  // latest thing in the dialog when it arrives.
+  const turnCounterRef = useRef(0);
+
   // The panel state as the restore effect last saw it, so that the effect can tell an opening from
   // one of its own re-runs.
   const wasPanelOpenRef = useRef(false);
@@ -1090,8 +1103,19 @@ const useUniversalChat = (options = {}) => {
     // watchdog. The result goes through the ordinary handler, so a restored gate is built by exactly
     // the same code that built it the first time (D-B-14).
     if (session.requestCompleted) {
+      // The answer may come back after the conversation was replaced — "clear context", or a logout
+      // in another tab (COREDEV-843) — and laid out then it would put the old gate into the new
+      // conversation, its buttons answering a pending step the new one does not have.
+      const generation = conversationGenerationRef.current;
+      // The input is not locked while this request travels, so the user may have started a new turn
+      // in the meantime. The old answer is out of date then, and appended after the new question it
+      // would read as the answer to it — a restored gate would even sit below the turn that replaced it.
+      const turn = turnCounterRef.current;
       fetchStatus(session.requestId)
         .then(data => {
+          if (generation !== conversationGenerationRef.current || turn !== turnCounterRef.current) {
+            return;
+          }
           if (data?.result) {
             handlePollingResult(data.result);
           }
@@ -1130,6 +1154,8 @@ const useUniversalChat = (options = {}) => {
     async e => {
       e?.preventDefault();
       if (!message.trim()) return;
+
+      turnCounterRef.current++;
 
       // A new free-text turn is not a file save — clear any leftover tempRef from an earlier
       // action so this turn's result can't accidentally strip a still-live preview.
@@ -1473,6 +1499,7 @@ const useUniversalChat = (options = {}) => {
       // A second click while the first is still travelling is not a second decision (D-B-DEPLOY-DBLCLICK).
       if (isActionInFlightRef.current) return;
       isActionInFlightRef.current = true;
+      turnCounterRef.current++;
 
       // Which pending file this action targets, null for a dialog action. One derivation for the
       // whole handler: it decides both what the result handler cleans up (the dead temp-file
@@ -1670,41 +1697,81 @@ const useUniversalChat = (options = {}) => {
   // Everything the "clear chat" button resets on this side. Kept together so that the storage
   // record and the id held in memory are always rewritten in the same breath — a wiped record next
   // to a live old id, or the reverse, is what makes the chat unrecoverable across a reload (D-B-14).
-  const resetConversationState = useCallback(() => {
-    // Nothing disables the clear button while a request runs, so the poll of that request is
-    // very much alive at this point. Left running it would deliver its answer into the chat the
-    // user has just emptied, and `isLoading` would keep the input blocked until it did.
-    stopPolling();
-    // A request that has been sent but not yet answered by `POST /universal/async` has no poll to
-    // stop yet, so it needs the token instead: `handleSubmit`/`handleActionClick` check it before
-    // touching anything that belongs to the conversation being replaced here.
-    conversationGenerationRef.current++;
-    // A terminal path like every other, and the reason this call is not inlined anywhere: the file
-    // whose save was in flight belongs to the conversation being discarded here. `stopPolling` sees
-    // to it that no result of that request ever reaches `handlePollingResult`, so nothing would
-    // consume the tracked tempRef — and the first answer of the *fresh* conversation would be read
-    // as the reply to that save: stamped `isFileActionNotice`, its `agentStatus` left standing, and
-    // the dead tempRef free to strip an image out of a message it has nothing to do with.
-    clearPendingFileAction();
-    setIsLoading(false);
-    setMessages([]);
-    setConversationId(generateUUID());
-    // The new conversation is empty on both sides now — nothing is hidden behind the empty list any
-    // more, so the next agent switch is judged by the messages alone, as it is before any reload.
-    setHasRestoredConversation(false);
-    clearSession();
-    setConversationForceIntent(null);
-    clearStepperCleanupTimer();
-    setActiveBusinessAppProgress(null);
-    setGenerationStages(null);
-    setAgentStatus(null);
-    setAutoContextArtifacts([]);
+  // `keepPageContext` is for a reset the user did not ask for on this page — a logout in another tab
+  // or before a return from the back-forward cache (COREDEV-843): the conversation and what was
+  // gathered for it end, while the editor the page is showing stays its context. Called with no
+  // argument ("clear context"), everything goes.
+  const resetConversationState = useCallback(
+    ({ keepPageContext = false } = {}) => {
+      // Nothing disables the clear button while a request runs, so the poll of that request is
+      // very much alive at this point. Left running it would deliver its answer into the chat the
+      // user has just emptied, and `isLoading` would keep the input blocked until it did.
+      stopPolling();
+      // A request that has been sent but not yet answered by `POST /universal/async` has no poll to
+      // stop yet, so it needs the token instead: `handleSubmit`/`handleActionClick` check it before
+      // touching anything that belongs to the conversation being replaced here.
+      conversationGenerationRef.current++;
+      // A terminal path like every other, and the reason this call is not inlined anywhere: the file
+      // whose save was in flight belongs to the conversation being discarded here. `stopPolling` sees
+      // to it that no result of that request ever reaches `handlePollingResult`, so nothing would
+      // consume the tracked tempRef — and the first answer of the *fresh* conversation would be read
+      // as the reply to that save: stamped `isFileActionNotice`, its `agentStatus` left standing, and
+      // the dead tempRef free to strip an image out of a message it has nothing to do with.
+      clearPendingFileAction();
+      setIsLoading(false);
+      setMessages([]);
+      setConversationId(generateUUID());
+      // The new conversation is empty on both sides now — nothing is hidden behind the empty list any
+      // more, so the next agent switch is judged by the messages alone, as it is before any reload.
+      setHasRestoredConversation(false);
+      clearSession();
+      setConversationForceIntent(null);
+      clearStepperCleanupTimer();
+      setActiveBusinessAppProgress(null);
+      setGenerationStages(null);
+      setAgentStatus(null);
+      setAutoContextArtifacts([]);
 
-    clearAllContext?.();
-    clearUploadedFiles?.();
+      // The manual selection and the staged files go either way: they were gathered for the conversation
+      // that has just ended. `clearAllContext` brings the record of the open card back by itself.
+      clearAllContext?.();
+      clearUploadedFiles?.();
+      // The editor the page shows (BPMN, script) stays its context unless the user cleared the chat
+      if (!keepPageContext) {
+        editorContextService.clearContext();
+      }
+    },
+    [stopPolling, clearAllContext, clearUploadedFiles, clearPendingFileAction, clearStepperCleanupTimer]
+  );
 
-    editorContextService.clearContext();
-  }, [stopPolling, clearAllContext, clearUploadedFiles, clearPendingFileAction, clearStepperCleanupTimer]);
+  // A logout in another tab of this browser ends the conversation here too (COREDEV-843). The record
+  // in this tab's storage is dropped by the logout marker on its next read, but a chat already
+  // mounted holds its id in memory: left alone it would go on sending it after the same user logs in
+  // again, and write it back with a fresh timestamp. `storage` fires only in the other tabs, which is
+  // exactly the audience — the tab that logs out is unloading. The reset is local: the conversation
+  // is not this tab's to delete server-side, and the session that could have done it is gone.
+  useEffect(() => {
+    const handleStorage = event => {
+      if (event.key === CHAT_LOGOUT_STORAGE_KEY && event.newValue) {
+        resetConversationState({ keepPageContext: true });
+      }
+    };
+    // A page left by the logout may come back from the back-forward cache with this hook alive and
+    // the ended conversation still in memory: its record is gone and its DELETE may still be on the
+    // way, so going on with that id would talk to a conversation being erased. Only a page that did
+    // end its conversation on the way out (`consumeSessionEndedByLogout`) is reset.
+    const handlePageShow = event => {
+      if (event.persisted && consumeSessionEndedByLogout()) {
+        resetConversationState({ keepPageContext: true });
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [resetConversationState]);
 
   // The clear that is currently in flight, if any. Nothing disables the button while its DELETE
   // travels, so a double click used to send two of them: the second one answers 404 — the

@@ -6,7 +6,16 @@ import { ResizableBox } from 'react-resizable';
 import aiAssistantService from './AIAssistantService';
 import editorContextService, { CONTEXT_TYPES } from './EditorContextService';
 import MermaidDiagram from './MermaidDiagram';
-import { ChatHeader, ChatMarkdownLink, ChatTabs, ChatInput, ChatContextTags, EmailModal, MessageList } from './components';
+import {
+  ChatHeader,
+  ChatMarkdownLink,
+  ChatTabs,
+  ChatInput,
+  ChatContextTags,
+  EmailModal,
+  MessageList,
+  RestoredConversationNotice
+} from './components';
 import { AI_INTENTS, EDITOR_CONTEXT_HANDLERS, TAB_TYPES, getScriptContextLabel } from './constants';
 import { exportChat } from './exportChatHistory';
 import {
@@ -635,6 +644,8 @@ const AIAssistantChat = () => {
               generationStages={universalChatHook.generationStages}
               getStageStatus={getStageStatus}
             />
+
+            <RestoredConversationNotice activeTab={activeTab} hasRestoredConversation={universalChatHook.hasRestoredConversation} />
 
             <div className="ai-assistant-chat__messages">
               <MessageList

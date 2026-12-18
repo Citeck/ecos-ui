@@ -8,6 +8,7 @@ export { default as ChatInput } from './ChatInput';
 export { default as ChatContextTags } from './ChatContextTags';
 export { default as EmailModal } from './EmailModal';
 export { default as MessageList } from './MessageList';
+export { default as RestoredConversationNotice } from './RestoredConversationNotice';
 
 // Message components
 export * from './messages';

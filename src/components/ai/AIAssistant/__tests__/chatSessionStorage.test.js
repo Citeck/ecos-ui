@@ -1,5 +1,15 @@
-import { CHAT_SESSION_STORAGE_KEY, clearActiveRequestId, clearSession, loadSession, saveSession } from '../chatSessionStorage';
-import { CHAT_REQUEST_RESUME_TTL_MS, CHAT_SESSION_TTL_MS } from '../constants';
+import {
+  CHAT_LOGOUT_STORAGE_KEY,
+  CHAT_SESSION_STORAGE_KEY,
+  clearActiveRequestId,
+  clearSession,
+  consumeSessionEndedByLogout,
+  endSessionOnLogout,
+  loadSession,
+  saveSession,
+  scheduleSessionEndOnLogout
+} from '../chatSessionStorage';
+import { API_ENDPOINTS, CHAT_REQUEST_RESUME_TTL_MS, CHAT_SESSION_TTL_MS } from '../constants';
 
 const CONVERSATION_ID = 'conversation-1';
 const REQUEST_ID = 'request-1';
@@ -17,6 +27,7 @@ describe('chatSessionStorage', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
+    localStorage.clear();
     setCurrentUser('');
     jest.spyOn(Date, 'now').mockReturnValue(NOW);
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -459,6 +470,206 @@ describe('chatSessionStorage', () => {
       loadSession();
 
       expect(consoleErrorSpy).toHaveBeenCalled();
+    });
+  });
+
+  // COREDEV-843: `sessionStorage` outlives a logout and the owner check lets the same user through,
+  // so a logout followed by a login of the same person continued the old conversation.
+  describe('logout', () => {
+    let fetchMock;
+
+    beforeEach(() => {
+      fetchMock = jest.fn(() => Promise.resolve({ ok: true }));
+      global.fetch = fetchMock;
+    });
+
+    afterEach(() => {
+      delete global.fetch;
+    });
+
+    it('removes the record of this tab and marks the logout time', () => {
+      saveSession(CONVERSATION_ID, REQUEST_ID);
+
+      endSessionOnLogout();
+
+      expect(sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY)).toBeNull();
+      expect(localStorage.getItem(CHAT_LOGOUT_STORAGE_KEY)).toBe(String(NOW));
+      expect(loadSession()).toBeNull();
+    });
+
+    it('deletes the conversation server-side with a request that outlives the navigation', () => {
+      saveSession(CONVERSATION_ID);
+
+      endSessionOnLogout();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledWith(`${API_ENDPOINTS.UNIVERSAL_CONVERSATION}/${CONVERSATION_ID}`, {
+        method: 'DELETE',
+        keepalive: true
+      });
+    });
+
+    it('reports the ended conversation once, for a page restored from the back-forward cache', () => {
+      consumeSessionEndedByLogout();
+      expect(consumeSessionEndedByLogout()).toBe(false);
+
+      endSessionOnLogout();
+
+      expect(consumeSessionEndedByLogout()).toBe(true);
+      expect(consumeSessionEndedByLogout()).toBe(false);
+    });
+
+    it('marks the logout but sends nothing when this tab holds no conversation', () => {
+      endSessionOnLogout();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(localStorage.getItem(CHAT_LOGOUT_STORAGE_KEY)).toBe(String(NOW));
+    });
+
+    it('sends no DELETE for a record that is already unusable', () => {
+      saveSession(CONVERSATION_ID);
+      Date.now.mockReturnValue(NOW + CHAT_SESSION_TTL_MS + 1);
+
+      endSessionOnLogout();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    const flushPromises = () => new Promise(resolve => jest.requireActual('timers').setImmediate(resolve));
+
+    it('reports a failed DELETE to the console without throwing', async () => {
+      fetchMock.mockImplementation(() => Promise.reject(new Error('network')));
+      saveSession(CONVERSATION_ID);
+
+      expect(() => endSessionOnLogout()).not.toThrow();
+      await flushPromises();
+
+      expect(sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY)).toBeNull();
+      expect(consoleErrorSpy).toHaveBeenCalledWith('Failed to delete the AI assistant conversation on logout:', expect.any(Error));
+    });
+
+    it('reports a DELETE the backend refused', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      fetchMock.mockImplementation(() => Promise.resolve({ ok: false, status: 403 }));
+      saveSession(CONVERSATION_ID);
+
+      endSessionOnLogout();
+      await flushPromises();
+
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('HTTP 403'));
+    });
+
+    it('stays silent when the conversation is already gone server-side', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      fetchMock.mockImplementation(() => Promise.resolve({ ok: false, status: 404 }));
+      saveSession(CONVERSATION_ID);
+
+      endSessionOnLogout();
+      await flushPromises();
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    });
+
+    it('drops a record written in the very millisecond of the logout', () => {
+      saveSession(CONVERSATION_ID);
+      localStorage.setItem(CHAT_LOGOUT_STORAGE_KEY, String(NOW));
+
+      expect(loadSession()).toBeNull();
+    });
+
+    it('still removes the record when the logout cannot be marked', () => {
+      saveSession(CONVERSATION_ID);
+      jest.spyOn(Storage.prototype, 'setItem').mockImplementation(function (key) {
+        if (key === CHAT_LOGOUT_STORAGE_KEY) {
+          throw new Error('quota');
+        }
+      });
+
+      endSessionOnLogout();
+
+      expect(sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    // Another tab keeps its own copy of the record in its own `sessionStorage`; only the marker reaches it
+    it('drops a record another tab wrote before the logout', () => {
+      saveSession(CONVERSATION_ID);
+      localStorage.setItem(CHAT_LOGOUT_STORAGE_KEY, String(NOW + 1000));
+      Date.now.mockReturnValue(NOW + 2000);
+
+      expect(loadSession()).toBeNull();
+      expect(sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY)).toBeNull();
+    });
+
+    it('keeps a conversation started after the logout', () => {
+      localStorage.setItem(CHAT_LOGOUT_STORAGE_KEY, String(NOW - 1000));
+
+      saveSession(CONVERSATION_ID);
+
+      expect(loadSession()).toEqual({ conversationId: CONVERSATION_ID, requestId: null, requestCompleted: false, agent: null });
+    });
+
+    it('ignores a marker that is not a time', () => {
+      saveSession(CONVERSATION_ID);
+      localStorage.setItem(CHAT_LOGOUT_STORAGE_KEY, 'garbage');
+
+      expect(loadSession()).not.toBeNull();
+    });
+
+    it('keeps the record when the marker cannot be read', () => {
+      saveSession(CONVERSATION_ID);
+      const originalGetItem = Storage.prototype.getItem;
+      jest.spyOn(Storage.prototype, 'getItem').mockImplementation(function (key) {
+        if (key === CHAT_LOGOUT_STORAGE_KEY) {
+          throw new Error('denied');
+        }
+        return originalGetItem.call(this, key);
+      });
+
+      expect(loadSession()).not.toBeNull();
+    });
+
+    // A logout may be cancelled by the browser's "leave the page?" dialog; the chat that stayed must
+    // keep its conversation, so nothing happens before the page is actually hidden
+    describe('scheduleSessionEndOnLogout', () => {
+      afterEach(() => {
+        window.removeEventListener('pagehide', endSessionOnLogout);
+      });
+
+      it('changes nothing until the page is actually left', () => {
+        saveSession(CONVERSATION_ID);
+
+        scheduleSessionEndOnLogout();
+
+        expect(loadSession()).not.toBeNull();
+        expect(localStorage.getItem(CHAT_LOGOUT_STORAGE_KEY)).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+      });
+
+      it('ends the conversation once, when the page is hidden', () => {
+        saveSession(CONVERSATION_ID);
+
+        scheduleSessionEndOnLogout();
+        scheduleSessionEndOnLogout();
+        window.dispatchEvent(new Event('pagehide'));
+        window.dispatchEvent(new Event('pagehide'));
+
+        expect(sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY)).toBeNull();
+        expect(localStorage.getItem(CHAT_LOGOUT_STORAGE_KEY)).toBe(String(NOW));
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('deletes the conversation the chat saved while the logout was under way', () => {
+        saveSession(CONVERSATION_ID);
+        scheduleSessionEndOnLogout();
+        // A question answered between the click and the unload rebinds nothing, but rewrites the record
+        saveSession('conversation-2');
+
+        window.dispatchEvent(new Event('pagehide'));
+
+        expect(fetchMock).toHaveBeenCalledWith(`${API_ENDPOINTS.UNIVERSAL_CONVERSATION}/conversation-2`, expect.anything());
+      });
     });
   });
 });

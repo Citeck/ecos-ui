@@ -2797,6 +2797,7 @@
   "ai-assistant.input.upload": "Загрузить файл",
   "ai-assistant.input.uploading": "Загрузка...",
   "ai-assistant.input.clear-context": "Очистить контекст",
+  "ai-assistant.chat.restored-conversation-notice": "Продолжается прежний разговор: его сообщения здесь не показаны, но ассистент их помнит. Чтобы начать заново, нажмите «Очистить контекст» — кнопку с корзиной у поля ввода.",
   "ai-assistant.header.minimize": "Свернуть",
   "ai-assistant.header.expand": "Развернуть",
   "ai-assistant.header.close": "Закрыть",

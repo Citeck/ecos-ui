@@ -2869,6 +2869,7 @@
   "ai-assistant.input.upload": "Upload file",
   "ai-assistant.input.uploading": "Uploading...",
   "ai-assistant.input.clear-context": "Clear context",
+  "ai-assistant.chat.restored-conversation-notice": "The previous conversation continues: its messages are not shown here, but the assistant remembers them. To start over, click \"Clear context\", the trash button by the input field.",
   "ai-assistant.header.minimize": "Minimize",
   "ai-assistant.header.expand": "Expand",
   "ai-assistant.header.close": "Close",
