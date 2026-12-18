@@ -41,6 +41,9 @@ class InputView extends Component {
     // The value error lands after the fetch, with nothing else changing (COREDEV-466).
     if (nextProps.error !== this.props.error) return true;
     if (nextProps.valueError !== this.props.valueError) return true;
+    if (nextProps.hideActionButton !== this.props.hideActionButton) return true;
+    if (nextProps.hideDeleteRowButton !== this.props.hideDeleteRowButton) return true;
+    if (nextProps.hideEditRowButton !== this.props.hideEditRowButton) return true;
     if (nextState.aditionalButtons !== this.state.aditionalButtons) return true;
     if (nextState.createVariants !== this.state.createVariants) return true;
     if (nextState.isOpenMenuActions !== this.state.isOpenMenuActions) return true;
@@ -52,19 +55,16 @@ class InputView extends Component {
     return false;
   }
 
-  #toolsRef = React.createRef();
   menuRef = React.createRef();
 
   state = {
     aditionalButtons: [],
     createVariants: [],
-    inlineToolsOffsets: { row: {} },
     targetId: uniqueId('SelectJournal'),
     isOpenMenuActions: false,
     isFlipped: false
   };
 
-  gridWrapperRef = null;
   stopBlur = false;
 
   componentDidMount() {
@@ -109,10 +109,6 @@ class InputView extends Component {
   }
 
   componentWillUnmount() {
-    if (this.gridWrapperRef) {
-      this.gridWrapperRef.removeEventListener('mouseleave', this.resetInlineToolsOffsets);
-    }
-
     if (!this.props.multiple) {
       document.removeEventListener('click', this.closeMenuActions);
     }
@@ -122,17 +118,6 @@ class InputView extends Component {
     const { selectedRows, multiple } = this.props;
     return isEmpty(selectedRows) ? t(Labels.INPUT_BTN_SELECT) : multiple ? t(Labels.INPUT_BTN_ADD) : t(Labels.INPUT_BTN_CHANGE);
   }
-
-  setRef = ref => {
-    if (ref) {
-      this.gridWrapperRef = ref;
-      this.gridWrapperRef.addEventListener('mouseleave', this.resetInlineToolsOffsets);
-    }
-  };
-
-  resetInlineToolsOffsets = () => {
-    this.setState({ inlineToolsOffsets: { row: {} } });
-  };
 
   onBlur = () => {
     const { onBlur } = this.props;
@@ -210,32 +195,6 @@ class InputView extends Component {
       });
   };
 
-  isNewOffsets = offsets => {
-    const { inlineToolsOffsets } = this.state;
-
-    if (!offsets || !inlineToolsOffsets) {
-      return false;
-    }
-
-    let isDifferentData = false;
-
-    if (offsets.row.id !== inlineToolsOffsets.rowId) {
-      isDifferentData = true;
-    }
-
-    return isDifferentData;
-  };
-
-  setInlineToolsOffsets = offsets => {
-    if (this.isNewOffsets(offsets)) {
-      this.setState({
-        inlineToolsOffsets: {
-          rowId: offsets.row.id || null
-        }
-      });
-    }
-  };
-
   renderSelectedValue(item) {
     const { isSelectedValueAsText, isModalMode, openNewBrowserTab, linkFormatter } = this.props;
     const enabledWorkspaces = getEnabledWorkspaces();
@@ -283,41 +242,58 @@ class InputView extends Component {
     );
   };
 
-  renderInlineTools = () => {
-    const { editValue, deleteValue, selectedRows, hideEditRowButton, hideDeleteRowButton } = this.props;
-    const { inlineToolsOffsets } = this.state;
+  renderInlineTools = (settings = {}) => {
+    const { selectedRows = [], hideEditRowButton, hideDeleteRowButton, disabled, hideActionButton } = this.props;
+
+    if (disabled || hideActionButton) {
+      return null;
+    }
+
+    const rowFromSettings = settings?.row;
+    const rowId = rowFromSettings?.id;
+    const row = (rowId != null && Array.isArray(selectedRows) && selectedRows.find(item => item.id === rowId)) || rowFromSettings;
+
+    if (!row || row.id == null) {
+      return null;
+    }
+
     const inlineToolsActionClassName =
       'ecos-btn_i ecos-btn_brown ecos-btn_width_auto ecos-btn_hover_t-dark-brown ecos-btn_x-step_10 ecos-inline-tools-btn';
     const iconButtons = [];
-    const row = selectedRows.find(row => row.id === inlineToolsOffsets.rowId);
 
-    if (row && !(!row.canEdit || hideEditRowButton)) {
+    if (row.canEdit && !hideEditRowButton) {
       iconButtons.push(
         <IcoBtn
           key={'edit'}
+          type="button"
           icon={'icon-edit'}
           className={classNames(inlineToolsActionClassName, 'fitnesse-inline-tools-actions-btn__edit')}
-          onClick={() => editValue(row.id)}
+          onClick={e => this.handleAction(e, () => this.props.editValue && this.props.editValue(row.id))}
         />
       );
     }
 
-    if (row && !hideDeleteRowButton) {
+    if (!hideDeleteRowButton) {
       iconButtons.push(
         <IcoBtn
           key={'delete'}
+          type="button"
           icon={'icon-delete'}
           className={classNames(inlineToolsActionClassName, 'fitnesse-inline-tools-actions-btn__delete')}
-          onClick={e => this.handleAction(e, () => deleteValue(row.id))}
+          onClick={e => this.handleAction(e, () => this.props.deleteValue && this.props.deleteValue(row.id))}
         />
       );
     }
 
-    return <InlineToolsDisconnected ref={this.#toolsRef} selectedRecords={selectedRows} {...inlineToolsOffsets} tools={iconButtons} />;
+    if (iconButtons.length === 0) {
+      return null;
+    }
+
+    return <InlineToolsDisconnected rowId={row.id} tools={iconButtons} />;
   };
 
   handleAction = (e, callback) => {
-    e.stopPropagation();
+    e && typeof e.stopPropagation === 'function' && e.stopPropagation();
     callback && !this.props.disabled && callback(e);
   };
 
@@ -437,20 +413,24 @@ class InputView extends Component {
       const { hideActionButton } = this.props;
 
       const hasData = !isEmpty(selectedRows);
-      const showInlineTools = hasData && !hideActionButton;
+      const showInlineTools = hasData && !hideActionButton && !disabled && !(hideEditRowButton && hideDeleteRowButton);
       const isViewOnly = !!hideActionButton;
       const useScrollable = hasData && !isViewOnly;
+      const inlineToolsKey = showInlineTools
+        ? `${Number(Boolean(hideEditRowButton))}-${Number(Boolean(hideDeleteRowButton))}-${(selectedRows || [])
+            .map(row => `${row?.id}=${row?.canEdit ? 1 : 0}`)
+            .join('|')}`
+        : 'off';
 
       return (
-        <div ref={this.setRef} className="mb-3">
+        <div className="mb-3">
           <Grid
             {...gridData}
             autoHeight={useScrollable}
             byContentHeight={useScrollable}
             scrollable={useScrollable}
             inlineTools={showInlineTools ? this.renderInlineTools : undefined}
-            onChangeTrOptions={showInlineTools ? this.setInlineToolsOffsets : undefined}
-            key={`grid-${gridData.total}-${gridData.data?.length || 0}`}
+            key={`grid-${gridData?.total}-${gridData?.data?.length || 0}-${inlineToolsKey}`}
           />
         </div>
       );
