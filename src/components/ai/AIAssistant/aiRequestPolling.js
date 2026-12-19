@@ -1,3 +1,4 @@
+import { isHttpReasonPhrase } from './aiRequestError';
 import { AI_REQUEST_WAIT_MS, AI_STATUS_FETCH_TIMEOUT_MS, getAiPollDelay } from './constants';
 
 import { t } from '@/helpers/export/util';
@@ -56,7 +57,8 @@ export const fetchAiStatus = async url => {
   }
 
   const body = await response.json().catch(() => null);
-  if (body?.error) {
+  // A bare reason phrase is a gateway speaking, not the backend's verdict on this request.
+  if (body?.error && !isHttpReasonPhrase(body.error)) {
     const verdict = { error: body.error };
     if (body.retryAfterSeconds != null) verdict.retryAfterSeconds = body.retryAfterSeconds;
     return verdict;

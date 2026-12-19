@@ -60,7 +60,9 @@ const ChatTabs = ({ activeTab, onTabChange, hasContext = false, contextTitle, bu
                     {status === 'active' && <span className="ai-assistant-chat__stage-timeline-pulse" />}
                     {status === 'pending' && <span className="ai-assistant-chat__stage-timeline-dot" />}
                   </div>
-                  <div className="ai-assistant-chat__stage-timeline-label">{stage.label}</div>
+                  <div className="ai-assistant-chat__stage-timeline-label" title={stage.label}>
+                    {stage.label}
+                  </div>
                   {!isLast && <div className="ai-assistant-chat__stage-timeline-connector" />}
                 </div>
               );

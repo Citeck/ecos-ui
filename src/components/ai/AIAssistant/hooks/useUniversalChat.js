@@ -2,6 +2,7 @@ import Records from '@citeck/records-core';
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 
 import editorContextService from '../EditorContextService';
+import { buildRequestError, describeRequestError, isRetryableRequestError } from '../aiRequestError';
 import { fetchAiStatus } from '../aiRequestPolling';
 import {
   CHAT_LOGOUT_STORAGE_KEY,
@@ -433,10 +434,31 @@ const createAIMessage = (responseData, options = {}) => {
 };
 
 /**
+ * Keeps on a message the names of the files its Save/Cancel buttons belong to. The buttons carry only
+ * a `tempRef`, and the names come beside them, in the live snapshot of that one response — a later
+ * one no longer lists a file that has been decided, while the history still shows its buttons.
+ * @param {Object} message - Message built by `createAIMessage`
+ * @param {Array<{tempRef: string, fileName: string}>} [pendingFiles]
+ * @returns {Object} The message, with `messageData.fileNames` when there is something to name
+ */
+const withFileNames = (message, pendingFiles) => {
+  const offered = (message.messageData?.actions || []).map(action => fileSaveActionTempRef(action && action.id)).filter(Boolean);
+  const named = (Array.isArray(pendingFiles) ? pendingFiles : []).filter(file => file?.fileName && offered.includes(file.tempRef));
+
+  if (named.length === 0) {
+    return message;
+  }
+
+  const fileNames = Object.fromEntries(named.map(file => [file.tempRef, file.fileName]));
+  return { ...message, messageData: { ...message.messageData, fileNames } };
+};
+
+/**
  * Hook for managing universal chat functionality
  * @param {Object} options - Configuration options
  * @param {Object} options.additionalContext - Additional context data
  * @param {Array} options.uploadedFiles - Uploaded files
+ * @param {boolean} options.isUploadingFile - Whether an attached file is still being uploaded; nothing is sent until it is
  * @param {Function} options.clearUploadedFiles - Function to clear uploaded files
  * @param {Function} options.clearAllContext - Function to clear all context
  * @param {boolean} options.isOpen - Whether the assistant panel is open (drives request restoration)
@@ -446,6 +468,7 @@ const useUniversalChat = (options = {}) => {
   const {
     additionalContext = { records: [], documents: [], attributes: [] },
     uploadedFiles = [],
+    isUploadingFile = false,
     clearUploadedFiles,
     clearAllContext,
     isOpen = false
@@ -653,6 +676,9 @@ const useUniversalChat = (options = {}) => {
   // single cycle; same remedy as `isSendingRef` in `useEmailSend` (D-B-17).
   const isActionInFlightRef = useRef(false);
 
+  // Error notices whose «Retry» has been pressed: the same single-cycle lock for the retry button.
+  const retriedNoticeIdsRef = useRef(new Set());
+
   // Fetch status function for polling. `fetchAiStatus` reads the endpoint the way the backend means
   // it: a 404 is a lost request (`requestLost`, D-B-7), a 4xx/5xx with an `{ error }` body is the
   // backend's verdict on the request and comes back as that body — so a request the server has
@@ -755,7 +781,7 @@ const useUniversalChat = (options = {}) => {
       // in development, and a concurrent render may replay it), which would mint a second id and
       // queue the stage update twice. Nothing here reads `prevMessages`, so there is no reason for
       // it to live inside.
-      const resultMessage = createAIMessage(result, { setGenerationStages });
+      const resultMessage = withFileNames(createAIMessage(result, { setGenerationStages }), result.pendingFiles);
       // Mark the answer to a file click as a notice about that file rather than a step of the
       // dialog, so `isGateStale` does not count it as having moved the conversation past the
       // gate the same message may have offered next to the Save/Cancel pair.
@@ -1150,22 +1176,20 @@ const useUniversalChat = (options = {}) => {
   }, [isOpen, startPolling, activeRequestId, isLoading, fetchStatus, handlePollingResult]);
 
   // Handle submit
-  const handleSubmit = useCallback(
-    async e => {
-      e?.preventDefault();
-      if (!message.trim()) return;
-
+  //
+  // `replacedIds` are the messages of a failed attempt this one repeats: they leave the list, or the
+  // history would show the question twice.
+  const sendMessage = useCallback(
+    async (messageToProcess, replacedIds = []) => {
       turnCounterRef.current++;
 
       // A new free-text turn is not a file save — clear any leftover tempRef from an earlier
       // action so this turn's result can't accidentally strip a still-live preview.
       clearPendingFileAction();
 
-      const userMessage = { id: generateUUID(), text: message, sender: 'user', timestamp: new Date() };
-      setMessages(prevMessages => [...prevMessages, userMessage]);
+      const userMessage = { id: generateUUID(), text: messageToProcess, sender: 'user', timestamp: new Date() };
+      setMessages(prevMessages => [...prevMessages.filter(msg => !replacedIds.includes(msg.id)), userMessage]);
 
-      const messageToProcess = message;
-      setMessage('');
       setIsLoading(true);
 
       // The conversation this turn belongs to. Nothing disables the clear button while a request is
@@ -1318,20 +1342,7 @@ const useUniversalChat = (options = {}) => {
           // conversation, 400 the validation reason. Dropping it left the user with a generic
           // "try again" for a state that retrying cannot fix (D-B-12). `userMessage` marks wording
           // that came from the backend and is safe to show as-is — unlike a transport failure.
-          const body = await response.json().catch(() => null);
-
-          if (body?.error) {
-            const err = new Error(body.error);
-            err.userMessage = body.error;
-            throw err;
-          }
-
-          // Refusals with an empty body (403 license, 404 conversation ownership) still have to name
-          // the status: the catch below shows `userMessage` and falls back to generic advice, so
-          // without it this computed message was built and thrown away.
-          const httpError = new Error(t('ai-assistant.chat.http-error', { status: response.status }));
-          httpError.userMessage = httpError.message;
-          throw httpError;
+          throw await buildRequestError(response);
         }
 
         requestAccepted = true;
@@ -1392,10 +1403,12 @@ const useUniversalChat = (options = {}) => {
           {
             id: generateUUID(),
             // Only the backend's own wording is shown; a transport error keeps the generic advice
-            text: error?.userMessage || t('ai-assistant.chat.request-error'),
+            text: describeRequestError(error, t('ai-assistant.chat.request-error')),
             sender: 'ai',
             timestamp: new Date(),
-            isError: true
+            isError: true,
+            // Not once the POST was accepted: the turn may be running there, and a repeat is a second one.
+            ...(!requestAccepted && isRetryableRequestError(error) && { retry: { text: messageToProcess, userMessageId: userMessage.id } })
           }
         ]);
 
@@ -1403,7 +1416,6 @@ const useUniversalChat = (options = {}) => {
       }
     },
     [
-      message,
       conversationId,
       additionalContext,
       uploadedFiles,
@@ -1414,6 +1426,39 @@ const useUniversalChat = (options = {}) => {
       clearPendingFileAction,
       takeOverStepper
     ]
+  );
+
+  // A question sent while its file is still uploading goes without the file, and the answer gives no
+  // sign of it (COREDEV-320). The text stays in the input until the upload is over.
+  const refuseWhileUploading = useCallback(() => {
+    if (!isUploadingFile) {
+      return false;
+    }
+    NotificationManager.warning(t('ai-assistant.file-upload.wait-before-send'), t('ai-assistant.file-upload.title'));
+    return true;
+  }, [isUploadingFile]);
+
+  const handleSubmit = useCallback(
+    async e => {
+      e?.preventDefault();
+      if (!message.trim() || refuseWhileUploading()) return;
+
+      setMessage('');
+      await sendMessage(message);
+    },
+    [message, refuseWhileUploading, sendMessage]
+  );
+
+  // Repeats a question whose sending failed, from the error notice that reported it. The draft in the
+  // input is not touched: the user may have started another question meanwhile.
+  const retryMessage = useCallback(
+    async notice => {
+      if (!notice?.retry || retriedNoticeIdsRef.current.has(notice.id) || refuseWhileUploading()) return;
+
+      retriedNoticeIdsRef.current.add(notice.id);
+      await sendMessage(notice.retry.text, [notice.id, notice.retry.userMessageId]);
+    },
+    [refuseWhileUploading, sendMessage]
   );
 
   // Cancel active request
@@ -1532,7 +1577,9 @@ const useUniversalChat = (options = {}) => {
         });
 
         if (!response.ok) {
-          throw new Error(`Error: ${response.status}`);
+          // Same reading as in `sendMessage`: a 409 names the request holding the conversation, and the
+          // generic "try again" in its place is advice that cannot help (COREDEV-554).
+          throw await buildRequestError(response);
         }
 
         const data = await response.json();
@@ -1651,7 +1698,7 @@ const useUniversalChat = (options = {}) => {
           ...prevMessages,
           {
             id: generateUUID(),
-            text: t('ai-assistant.chat.action-error'),
+            text: describeRequestError(error, t('ai-assistant.chat.action-error')),
             sender: 'ai',
             timestamp: new Date(),
             isError: true
@@ -1865,6 +1912,7 @@ const useUniversalChat = (options = {}) => {
 
     // Actions
     handleSubmit,
+    retryMessage,
     handleActionClick,
     selectDeployScope,
     cancelRequest,

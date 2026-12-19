@@ -1,5 +1,8 @@
 import isString from 'lodash/isString';
-import React from 'react';
+import React, { createContext } from 'react';
+
+/** True for whatever is rendered inside a link, so that a picture there leaves the click to the link. */
+export const InsideLinkContext = createContext(false);
 
 /**
  * Anchor attributes for a link the assistant rendered: a link to another host opens a new browser
@@ -34,6 +37,10 @@ export const externalLinkProps = href => {
  * @param {Object} props - Anchor props as produced by the markdown renderer
  * @param {*} [props.node] - The markdown AST node; consumed here so it never reaches the DOM
  */
-const ChatMarkdownLink = ({ node, ...props }) => <a {...props} {...externalLinkProps(props.href)} />;
+const ChatMarkdownLink = ({ node, ...props }) => (
+  <InsideLinkContext.Provider value={true}>
+    <a {...props} {...externalLinkProps(props.href)} />
+  </InsideLinkContext.Provider>
+);
 
 export default ChatMarkdownLink;

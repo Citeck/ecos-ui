@@ -1589,6 +1589,126 @@ describe('useUniversalChat - handlers', () => {
     });
   });
 
+  describe('failed send: reason and retry (COREDEV-554)', () => {
+    const refuse = (status, body) => ({ ok: false, status, json: jest.fn().mockResolvedValue(body) });
+    const accept = () => ({ ok: true, status: 200, json: jest.fn().mockResolvedValue({ requestId: 'req-1' }) });
+    const bodyOf = call => JSON.parse(call[1].body);
+    const last = result => result.current.messages[result.current.messages.length - 1];
+
+    const send = async (result, text) => {
+      act(() => result.current.setMessage(text));
+      await act(async () => {
+        await result.current.handleSubmit({ preventDefault: jest.fn() });
+      });
+    };
+
+    beforeEach(() => jest.spyOn(console, 'error').mockImplementation(() => {}));
+
+    it('translates a 503 and repeats the question on request, leaving the draft alone', async () => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(refuse(503, { error: 'Service Unavailable' }))
+        .mockResolvedValueOnce(accept());
+      const { result } = renderHook(() => useUniversalChat());
+      await send(result, 'покажи задачи');
+
+      expect(last(result).text).toBe('ai-assistant.chat.service-unavailable');
+      expect(last(result).retry.text).toBe('покажи задачи');
+
+      act(() => result.current.setMessage('черновик'));
+      await act(async () => {
+        await result.current.retryMessage(last(result));
+      });
+
+      expect(bodyOf(global.fetch.mock.calls[1]).message).toBe('покажи задачи');
+      expect(result.current.message).toBe('черновик');
+      expect(result.current.messages.filter(m => m.sender === 'user')).toHaveLength(1);
+      expect(result.current.messages.some(m => m.isError)).toBe(false);
+    });
+
+    it('sends one request for a double click on retry', async () => {
+      global.fetch = jest.fn().mockRejectedValueOnce(new Error('Failed to fetch')).mockResolvedValue(accept());
+      const { result } = renderHook(() => useUniversalChat());
+      await send(result, 'привет');
+      const notice = last(result);
+
+      await act(async () => {
+        await Promise.all([result.current.retryMessage(notice), result.current.retryMessage(notice)]);
+      });
+
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('can be repeated again when the repeat fails too', async () => {
+      global.fetch = jest.fn().mockRejectedValue(new Error('Failed to fetch'));
+      const { result } = renderHook(() => useUniversalChat());
+      await send(result, 'привет');
+      const first = last(result);
+      await act(async () => {
+        await result.current.retryMessage(first);
+      });
+
+      expect(last(result).id).not.toBe(first.id);
+      expect(last(result).retry.text).toBe('привет');
+      expect(result.current.messages).toHaveLength(2);
+    });
+
+    it('offers no retry for a refusal, nor once the request was accepted', async () => {
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce(refuse(409, { error: 'Диалог занят' }))
+        .mockResolvedValueOnce({ ok: true, status: 200, json: jest.fn().mockResolvedValue({}) });
+      const { result } = renderHook(() => useUniversalChat());
+      await send(result, 'раз');
+      expect(last(result).retry).toBeUndefined();
+      await send(result, 'два');
+      expect(last(result).isError).toBe(true);
+      expect(last(result).retry).toBeUndefined();
+    });
+
+    it('shows the reason of a refused button click as it does for a typed question', async () => {
+      global.fetch = jest.fn().mockResolvedValue(refuse(409, { error: 'Предыдущий запрос ещё выполняется' }));
+      const { result } = renderHook(() => useUniversalChat());
+      await act(async () => {
+        await result.current.handleActionClick('CONFIRM');
+      });
+      expect(last(result).text).toBe('Предыдущий запрос ещё выполняется');
+    });
+
+    it('holds the question back while a file is uploading (COREDEV-320)', async () => {
+      global.fetch = jest.fn().mockResolvedValue(accept());
+      const { result, rerender } = renderHook(props => useUniversalChat(props), { initialProps: { isUploadingFile: true } });
+      await send(result, 'что в файле?');
+
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(result.current.message).toBe('что в файле?');
+      expect(result.current.messages).toHaveLength(0);
+
+      const file = { recordRef: 'emodel/temp-file@a', name: 'new.txt' };
+      rerender({ isUploadingFile: false, uploadedFiles: [file] });
+      await act(async () => {
+        await result.current.handleSubmit({ preventDefault: jest.fn() });
+      });
+      expect(bodyOf(global.fetch.mock.calls[0]).context.content.documents).toEqual([file]);
+    });
+
+    it('keeps the names of the offered files on the message', () => {
+      const { result } = renderHook(() => useUniversalChat());
+      const { onResult } = usePolling.mock.calls[usePolling.mock.calls.length - 1][0];
+      act(() =>
+        onResult({
+          message: 'Готово',
+          actions: [{ id: 'new_record|temp-file@a', label: 'Сохранить' }],
+          pendingFiles: [
+            { tempRef: 'temp-file@a', fileName: 'a.txt' },
+            { tempRef: 'temp-file@old', fileName: 'old.txt' }
+          ]
+        })
+      );
+      expect(last(result).messageData.fileNames).toEqual({ 'temp-file@a': 'a.txt' });
+    });
+  });
+
   // Minimizing the chat unmounts the message list, so a deploy card's draft scope has to live on
   // the message — otherwise the selection is reverted to the backend default on restore and the
   // next confirm deploys somewhere the user had explicitly changed away from.

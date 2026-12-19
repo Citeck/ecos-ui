@@ -23,6 +23,7 @@ import { isGateStale } from '@/components/ai/AIAssistant/utils';
  * @param {boolean} props.isLoading - Whether request is loading
  * @param {string} props.activeRequestId - Active request ID (null if not polling)
  * @param {React.Ref} props.messagesEndRef - Ref to scroll to bottom
+ * @param {Function} props.onRetryMessage - (notice) => void; sends again the question an error notice reports as not sent
  * @param {Function} props.onSelectDeployScope - (messageId, scopeKey) => void; records the deploy
  *   scope a card is set to send on the message itself, so the draft survives the unmount of this
  *   list when the chat window is minimized
@@ -43,6 +44,7 @@ const MessageList = ({
   activeRequestId,
   messagesEndRef,
   onActionClick,
+  onRetryMessage,
   onSelectDeployScope,
   onSelectAgent
 }) => {
@@ -84,6 +86,8 @@ const MessageList = ({
           isApplyingTextChanges={isApplyingTextChanges}
           isApplyingScriptChanges={isApplyingScriptChanges}
           onActionClick={onActionClick}
+          // Only while the failure is the last thing said: further up, a repeat would land out of order.
+          onRetry={index === messages.length - 1 && !isLoading ? onRetryMessage : undefined}
           onSelectDeployScope={onSelectDeployScope}
           // While a request is in flight every gate is frozen — this closes the window between
           // the click and the server answer in which a second action could still be sent. The

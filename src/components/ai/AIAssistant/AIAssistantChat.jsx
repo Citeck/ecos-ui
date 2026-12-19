@@ -8,6 +8,7 @@ import editorContextService, { CONTEXT_TYPES } from './EditorContextService';
 import MermaidDiagram from './MermaidDiagram';
 import {
   ChatHeader,
+  ChatMarkdownImage,
   ChatMarkdownLink,
   ChatTabs,
   ChatInput,
@@ -166,6 +167,7 @@ const AIAssistantChat = () => {
   const universalChatHook = useUniversalChat({
     additionalContext,
     uploadedFiles,
+    isUploadingFile,
     clearUploadedFiles,
     // Opening the panel is what resumes a request left running by a reload (D-B-14): the hook is
     // mounted on every page, so restoration must not be tied to its mounting.
@@ -211,18 +213,7 @@ const AIAssistantChat = () => {
       // Links of this host are plain anchors for the tabs router (page tab, or a browser tab when the
       // link leaves the workspace); links to other hosts get `target="_blank"`. COREDEV-433.
       a: ChatMarkdownLink,
-      // Safety net for dead previews: a temp-file image URL 500s once its backing file is gone
-      // (saved, cancelled, or expired by the 30-min sweep). The chat hook proactively strips the
-      // preview it knows about, but this hides any broken image regardless of cause so the user
-      // never sees a broken-image icon. COREDEV-321.
-      img: ({ node, ...props }) => (
-        <img
-          {...props}
-          onError={event => {
-            event.currentTarget.style.display = 'none';
-          }}
-        />
-      ),
+      img: ChatMarkdownImage,
       code: ({ node, className, children, ...props }) => {
         const match = /language-(\w+)/.exec(className || '');
         const language = match ? match[1] : '';
@@ -692,6 +683,7 @@ const AIAssistantChat = () => {
                 activeRequestId={currentChat.activeRequestId}
                 messagesEndRef={messagesEndRef}
                 onActionClick={currentChat.handleActionClick}
+                onRetryMessage={currentChat.retryMessage}
                 onSelectDeployScope={currentChat.selectDeployScope}
                 onSelectAgent={activeTab === TAB_TYPES.UNIVERSAL ? handleSelectAgentFromWelcome : undefined}
               />

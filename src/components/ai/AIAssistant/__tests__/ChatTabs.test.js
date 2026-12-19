@@ -99,4 +99,9 @@ describe('ChatTabs', () => {
     fireEvent.click(screen.getByText('ai-assistant.tabs.universal'));
     expect(baseProps.onTabChange).toHaveBeenCalledWith(TAB_TYPES.UNIVERSAL);
   });
+
+  it('keeps the full name of every stage in its title, as the label itself may be cut', () => {
+    render(<ChatTabs {...baseProps} businessAppProgress={{ progress: 30 }} generationStages={STAGES} />);
+    STAGES.forEach(({ label }) => expect(screen.getByText(label).getAttribute('title')).toBe(label));
+  });
 });

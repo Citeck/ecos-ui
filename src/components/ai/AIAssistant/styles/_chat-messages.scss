@@ -191,8 +191,11 @@
       display: block;
       max-width: 100%;
 
+      // `break-word` of the message lets a column shrink to one letter, so a wide table was squeezed
+      // into the panel instead of scrolling: cells keep their words whole.
       th,
       td {
+        word-break: normal;
         padding: 6px 13px;
         border: 1px solid var(--border-color, #dfe2e5);
       }
@@ -227,6 +230,36 @@
     gap: $spacing-xs;
   }
 
+  &__message-action-groups {
+    margin-top: $spacing-sm;
+    display: flex;
+    flex-direction: column;
+    gap: $spacing-sm;
+  }
+
+  &__message-action-group {
+    padding-top: $spacing-sm;
+    border-top: 1px solid var(--border-color, #dfe2e5);
+  }
+
+  &__message-action-file {
+    font-size: $font-size-sm;
+    font-weight: 500;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__image {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: zoom-in;
+  }
+
   &__cancel-action {
     margin-top: $spacing-sm;
     display: flex;
@@ -235,6 +268,8 @@
 
   &__action-button {
     @include button-primary;
+    // The message breaks words anywhere; a button squeezed by its neighbour must not.
+    word-break: normal;
     padding: 5px 10px;
     gap: $spacing-xs;
 
@@ -445,6 +480,33 @@
       border-radius: 3px;
       font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
       font-size: 11px;
+    }
+  }
+}
+
+// The full-size view of a picture from the chat. The viewer itself sits at z-index 10000, under the
+// chat panel, so this layer lifts it above.
+.ai-assistant-image-preview {
+  position: relative;
+  z-index: $chat-z-index + 10000;
+
+  &__download {
+    position: fixed;
+    top: 16px;
+    right: 64px;
+    z-index: 10001;
+    height: 36px;
+    padding: 0 $spacing-lg;
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    color: white;
+    background: rgba(255, 255, 255, 0.15);
+
+    &:hover {
+      color: white;
+      background: rgba(255, 255, 255, 0.3);
+      text-decoration: none;
     }
   }
 }

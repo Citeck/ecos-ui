@@ -157,6 +157,7 @@ const DeployConfirmation = ({
         frozen={actionsFrozen}
         stale={actionsStale}
         resolvedFileTempRefs={messageData.resolvedFileTempRefs}
+        fileNames={messageData.fileNames}
       />
     </div>
   );

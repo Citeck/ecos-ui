@@ -302,3 +302,29 @@ describe('MessageList — hint of a gate that carries no buttons', () => {
     expect(screen.getByText('ai-assistant.agent-plan.hint-waiting-plan')).toBeTruthy();
   });
 });
+
+describe('MessageList retry of a failed send (COREDEV-554)', () => {
+  const failed = id => ({ ...buildErrorNotice(id), retry: { text: 'привет', userMessageId: 'u' } });
+  const retryButton = () => screen.queryByRole('button', { name: 'ai-assistant.action.retry' });
+
+  it('offers it on the last notice and hands the notice over', () => {
+    const onRetryMessage = jest.fn();
+    const notice = failed('e1');
+    renderList([notice], { onRetryMessage });
+    fireEvent.click(retryButton());
+    expect(onRetryMessage).toHaveBeenCalledWith(notice);
+  });
+
+  it('withdraws it once the dialog has moved on, and while a request runs', () => {
+    const { unmount } = renderList([failed('e1'), buildMessage('m2')], { onRetryMessage: jest.fn() });
+    expect(retryButton()).toBeNull();
+    unmount();
+    renderList([failed('e1')], { onRetryMessage: jest.fn(), isLoading: true });
+    expect(retryButton()).toBeNull();
+  });
+
+  it('does not offer it for an error that carries nothing to repeat', () => {
+    renderList([buildErrorNotice('e1')], { onRetryMessage: jest.fn() });
+    expect(retryButton()).toBeNull();
+  });
+});
