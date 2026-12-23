@@ -1,9 +1,11 @@
+import { WidgetsKeys } from '@citeck/constants/widgets';
 import { Layouts, LayoutType, LayoutTypes } from '@citeck/constants/layout';
 import classNames from 'classnames';
 import cloneDeep from 'lodash/cloneDeep';
 import get from 'lodash/get';
 import isFunction from 'lodash/isFunction';
 import React, { Component } from 'react';
+import { v4 as uuidV4 } from 'uuid';
 import { connect } from 'react-redux';
 import { Container } from 'reactstrap';
 
@@ -36,6 +38,7 @@ interface WidgetSettingsProps {
   config: WidgetsConfigType | null;
   getJournalWidgetsConfig: (stateId: string, journalId: string) => void;
   stateId: string;
+  typeRef?: string;
 }
 
 interface WidgetSettingsState {
@@ -86,7 +89,7 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
     const journalId = urlParams.get('journalId');
 
     const selectedWidgets = widgets
-      ? widgets
+      ? widgets.map(column => DndUtils.setDndId(column))
       : [
           DndUtils.setDndId(
             DEFAULT_TABLE_WIDGETS.map(name => {
@@ -103,11 +106,15 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
   }
 
   get availableWidgets() {
+    const { selectedWidgets } = this.state;
+    const activeIds = ((selectedWidgets && selectedWidgets[0]) || []).map(widget => widget.id);
     const widgets = ALLOW_WIDGETS_PREVIEW.map(name => {
       const widget = Components.components[name];
       return {
         name,
-        id: name,
+        // Several `properties` widgets make sense on one panel (each shows its own form). `SetWidgets` hides
+        // what is already added by `id`, so the next one is offered under a new id.
+        id: name === WidgetsKeys.PROPERTIES && activeIds.includes(name) ? uuidV4() : name,
         label: widget.label
       };
     });
@@ -203,6 +210,7 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
           activeLayout={this.selectedLayout || {}}
           columns={this.selectedLayout?.columns || []}
           setData={setData}
+          typeRef={this.props.typeRef}
           positionAdjustment={this.getPositionOffset}
           isMobile
         />
@@ -270,12 +278,13 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
   }
 }
 
-export const mapStateToProps = (state: RootState): Pick<WidgetSettingsProps, 'config' | 'stateId'> => {
+export const mapStateToProps = (state: RootState): Pick<WidgetSettingsProps, 'config' | 'stateId' | 'typeRef'> => {
   const stateId = getStateId(state);
   const journalState = get(state, ['journals', stateId], {});
 
   return {
     config: get(journalState, 'widgetsConfig', null),
+    typeRef: get(journalState, 'journalConfig.typeRef'),
     stateId
   };
 };

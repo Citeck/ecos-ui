@@ -1,5 +1,8 @@
 import classNames from 'classnames';
+import cloneDeep from 'lodash/cloneDeep';
 import get from 'lodash/get';
+import isEqual from 'lodash/isEqual';
+import isFunction from 'lodash/isFunction';
 import React, { Component, Suspense } from 'react';
 import { connect } from 'react-redux';
 
@@ -8,7 +11,7 @@ import { DEFAULT_TABLE_WIDGETS } from '@/components/journals/Journals/constants'
 import EmptyWidgetsIcon from './icons/EmptyWidgetsIcon';
 import WidgetsNotSettingsIcon from './icons/WidgetsNotSettingsIcon';
 
-import { getJournalWidgetsConfig } from '@/actions/journals';
+import { getJournalWidgetsConfig, updateJournalWidgetsConfig } from '@/actions/journals';
 import { WidgetErrorBoundary } from '@/components/dashboard/WidgetErrorBoundary';
 import { Loader } from '@/components/common';
 import { Btn } from '@/components/common/btns';
@@ -32,7 +35,9 @@ interface ComponentProps {
 interface SagaProps {
   journalId: string;
   config: WidgetsConfigType;
+  isAdmin: boolean;
   getJournalWidgetsConfig: (journalId: string) => void;
+  updateJournalWidgetsConfig: (config: Partial<WidgetsConfigType>) => void;
 }
 
 interface JournalsPreviewWidgetsState {
@@ -46,15 +51,31 @@ type WidgetsLoadType = {
 };
 
 type WidgetOfConfigType = {
-  dndId: string;
+  dndId?: string;
   name: string;
-  label: MLTextType | string;
+  label?: MLTextType | string;
   id?: string;
+  /** Widget settings, stored the way every other dashboard stores them. */
+  props?: { id?: string; config?: Record<string, unknown>; [key: string]: unknown };
 };
 
 export type WidgetsConfigType = {
   widgets: Array<WidgetOfConfigType[]> | null;
   isLeftPositionWidgets?: boolean;
+};
+
+/** A panel nobody has configured shows the default set. */
+const getPanelWidgets = (config?: WidgetsConfigType | null): WidgetOfConfigType[] =>
+  config?.widgets?.[0] || DEFAULT_TABLE_WIDGETS.map(name => ({ name, label: get(Components.components, [name, 'label']) }));
+
+/** Whether two configs show the same widgets in the same places, whatever the settings of each widget are. */
+export const isSameWidgetsComposition = (a?: WidgetsConfigType | null, b?: WidgetsConfigType | null): boolean => {
+  const getComposition = (config?: WidgetsConfigType | null) => ({
+    isLeft: Boolean(config?.isLeftPositionWidgets),
+    widgets: getPanelWidgets(config).map(({ name, id, dndId }) => [name, id, dndId])
+  });
+
+  return isEqual(getComposition(a), getComposition(b));
 };
 
 const Labels = {
@@ -65,20 +86,28 @@ const Labels = {
   SETTING: 'web-page-widget.btn.settings'
 };
 
-const mapStateToProps = (state: RootState, props: ComponentProps): Omit<SagaProps, 'getDashboardConfig' | 'getJournalWidgetsConfig'> => {
+const mapStateToProps = (
+  state: RootState,
+  props: ComponentProps
+): Omit<SagaProps, 'getJournalWidgetsConfig' | 'updateJournalWidgetsConfig'> => {
   const newState = get(state, ['journals', props.stateId], {});
 
   return {
     journalId: get(newState, 'journalConfig.id', ''),
-    config: get(newState, 'widgetsConfig') as WidgetsConfigType
+    config: get(newState, 'widgetsConfig') as WidgetsConfigType,
+    isAdmin: get(state, 'user.isAdmin', false)
   };
 };
 
-const mapDispatchToProps = (dispatch: Dispatch, props: ComponentProps): Pick<SagaProps, 'getJournalWidgetsConfig'> => {
+const mapDispatchToProps = (
+  dispatch: Dispatch,
+  props: ComponentProps
+): Pick<SagaProps, 'getJournalWidgetsConfig' | 'updateJournalWidgetsConfig'> => {
   const w = wrapArgs(props.stateId);
 
   return {
-    getJournalWidgetsConfig: journalId => dispatch(getJournalWidgetsConfig(w(journalId)))
+    getJournalWidgetsConfig: journalId => dispatch(getJournalWidgetsConfig(w(journalId))),
+    updateJournalWidgetsConfig: config => dispatch(updateJournalWidgetsConfig(w(config)))
   };
 };
 
@@ -94,15 +123,28 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
     }
   }
 
+  // Addressed by position: `id` is optional and may repeat, so it cannot tell which widget is being saved.
+  handleSaveWidget = (index: number, data: WidgetOfConfigType['props'], callback?: () => void) => {
+    const widgets = cloneDeep(getPanelWidgets(this.props.config));
+
+    if (!widgets[index]) {
+      return;
+    }
+
+    const { props } = widgets[index];
+
+    // A widget may send only the settings it knows about; the ones made in the settings dialog must survive.
+    widgets[index].props = { ...props, ...data, config: { ...props?.config, ...data?.config } };
+    this.props.updateJournalWidgetsConfig({ widgets: [widgets] });
+    isFunction(callback) && callback();
+  };
+
   getWidgets = (): React.ReactNode[] => {
-    const { recordId, config, stateId, journalId, isDraggingRow } = this.props;
-    const { widgets: configWidgets } = config || {};
+    const { recordId, stateId, journalId, isDraggingRow, isAdmin } = this.props;
     const components: React.ReactNode[] = [];
+    const usedKeys: Record<string, number> = {};
 
-    const widgets =
-      (configWidgets && get(configWidgets, [0]) ? configWidgets[0] : DEFAULT_TABLE_WIDGETS.map(widgetName => ({ name: widgetName }))) || [];
-
-    widgets.forEach(({ name, ...widgetProps }) => {
+    getPanelWidgets(this.props.config).forEach(({ name, props: settings, ...widgetProps }, index) => {
       let Widget = this.loadedWidgets[name];
 
       const props = {
@@ -114,11 +156,23 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
         isSameHeight: false,
         isDraggingRow,
         ...Components.getProps(name),
-        ...widgetProps
+        ...settings,
+        ...widgetProps,
+        // The panel is shared by everyone who opens the journal, and the server lets only an admin change it.
+        isSettingsHidden: !isAdmin,
+        onSave: isAdmin
+          ? (_id: string, data: WidgetOfConfigType['props'], callback?: () => void) => this.handleSaveWidget(index, data, callback)
+          : undefined
       };
 
       const isStaticPreviewWidget = get(props, 'isStaticPreviewWidget');
-      const key = isStaticPreviewWidget ? `${name}-static-widget` : `${name}-${recordId}`;
+      // The panel may hold several widgets of the same type (e.g. two `properties` with different forms),
+      // so the name alone does not identify a widget. `dndId` and `id` are optional and, in a hand-written
+      // config, may repeat: the occurrence number keeps such keys unique.
+      const baseKey = `${name}-${get(widgetProps, 'dndId') || get(widgetProps, 'id') || ''}`;
+      usedKeys[baseKey] = (usedKeys[baseKey] || 0) + 1;
+      const widgetKey = `${baseKey}-${usedKeys[baseKey]}`;
+      const key = isStaticPreviewWidget ? `${widgetKey}-static-widget` : `${widgetKey}-${recordId}`;
 
       if (!Widget) {
         Widget = Components.get(name);

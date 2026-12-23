@@ -46,7 +46,8 @@ class PropertiesDashlet extends BaseWidget {
     }),
     dragHandleProps: PropTypes.object,
     canDragging: PropTypes.bool,
-    maxHeightByContent: PropTypes.bool
+    maxHeightByContent: PropTypes.bool,
+    isSettingsHidden: PropTypes.bool
   };
 
   static defaultProps = {
@@ -102,7 +103,8 @@ class PropertiesDashlet extends BaseWidget {
   componentDidUpdate(prevProps, prevState) {
     super.componentDidUpdate(prevProps, prevState);
 
-    if ((prevProps.config || this.props.config) && !objectCompare(prevProps.config, this.props.config)) {
+    // `config` is absent until the first save of the widget settings.
+    if (!objectCompare(prevProps.config || {}, this.props.config || {})) {
       this.reload();
     }
 
@@ -152,6 +154,10 @@ class PropertiesDashlet extends BaseWidget {
         onClick: this.onClickShowFormBuilder
       }
     };
+
+    if (this.props.isSettingsHidden) {
+      delete actions[DAction.Actions.SETTINGS];
+    }
 
     if (canEditRecord) {
       actions[DAction.Actions.EDIT] = {
