@@ -93,12 +93,11 @@ export class KanbanApi {
     // the `cards` association (cards is List<EntityRef> on the backend, so `cards[]{...}` resolves them).
     // `id:?id` gives every record its ref as `id`: the attr map aliases the ref as `cardId`, but the
     // sagas dedup/key cards by `record.id` — without it all cards collapse to one.
-    // Escape aliases so keys with special chars (`:`, `,`) don't break the inner-schema parser. We use
-    // backslash-escaping (the canonical ecos-records convention, same as AttSchemaWriterV2): the V2
-    // schema reader — which AttSchemaReader tries first — skips escaped delimiters and unescapes the
-    // alias back via removeEscaping. (Quoting would NOT round-trip: V2 never calls removeQuotes.)
-    const escapeAlias = a => String(a).replace(/([\\:,])/g, '\\$1');
-    const inner = Object.entries(attributes || {}).map(([alias, schema]) => `${escapeAlias(alias)}:${schema}`);
+    // Request the attributes under short aliases (a0, a1, …) and restore the original keys below: form
+    // keys may hold `:`, `,` or `\`, and the server cuts such a name at the colon even when it is
+    // escaped, so the value came back under a key no form field has (COREDEV-723).
+    const attEntries = Object.entries(attributes || {});
+    const inner = attEntries.map(([, schema], i) => `a${i}:${schema}`);
     const cardsAtt = `cards[]{${[...inner, 'id:?id'].join(',')}}`;
 
     const colRes = await Records.query(
@@ -111,10 +110,27 @@ export class KanbanApi {
       { columnId: 'columnId', totalCount: 'totalCount?num', cards: cardsAtt }
     );
 
+    const restoreKeys = card => {
+      const record = {};
+
+      attEntries.forEach(([key], i) => {
+        const alias = `a${i}`;
+
+        if (card && alias in card) {
+          record[key] = card[alias];
+        }
+      });
+
+      // Last on purpose: a form field with the key `id` must not replace the record ref.
+      record.id = card && card.id;
+
+      return record;
+    };
+
     return (colRes.records || []).map(c => ({
       columnId: c.columnId,
       totalCount: c.totalCount,
-      records: c.cards || []
+      records: (c.cards || []).map(restoreKeys)
     }));
   }
 

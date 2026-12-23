@@ -467,6 +467,143 @@ describe('kanban sagas tests', () => {
     expect(spyGetBoardCards.mock.calls[0][0].columns.map(c => c.id)).toEqual(['some-id-1']);
   });
 
+  describe('sagaGetData > a failed load ends the loading (COREDEV-723)', () => {
+    const payload = {
+      boardConfig: data.boardConfig,
+      journalConfig: { ...data.journalConfig, id: 'set-data-cards' },
+      journalSetting: data.journalSetting,
+      formProps: data.formProps,
+      pagination: DEFAULT_PAGINATION
+    };
+    const run = (kanbanState = {}) =>
+      wrapRunSaga(kanban.sagaGetData, payload, { kanban: { [stateId]: kanbanState }, journals: { [stateId]: {} } });
+    const cardsOf = dispatched => dispatched.find(d => d.type === setDataCards().type).payload.dataCards;
+
+    const expectFailedFirstLoad = dispatched => {
+      const cards = cardsOf(dispatched);
+
+      expect(cards.map(card => card.status)).toEqual(data.boardConfig.columns.map(col => col.id));
+      cards.forEach(card => {
+        expect(card.records).toEqual([]);
+        expect(card.error).toBeTruthy();
+      });
+
+      const state = dispatched.reduce(reducer, { [stateId]: { isLoading: true, isFirstLoading: true } });
+      expect(state[stateId].isLoading).toBe(false);
+      expect(state[stateId].isFirstLoading).toBe(false);
+      expect(spyError).toHaveBeenCalledTimes(1);
+    };
+
+    it('the request is rejected', async () => {
+      spyGetBoardCards.mockRejectedValueOnce(new Error('500'));
+
+      expectFailedFirstLoad(await run());
+    });
+
+    it('the post-processing of a record throws', async () => {
+      spyGetBoardCards.mockImplementationOnce(({ columns }) => boardCardsFor(columns, () => ({ records: [{ id: 'r1' }], totalCount: 1 })));
+      spyPostProcessingAttrs.mockImplementationOnce(() => {
+        throw new TypeError("setting 'edge'");
+      });
+
+      expectFailedFirstLoad(await run());
+    });
+
+    it('a failed next page keeps the loaded cards and marks only the incomplete columns', async () => {
+      const [firstCol, secondCol] = data.boardConfig.columns;
+      const dataCards = [
+        { status: firstCol.id, records: [{ id: 'r1' }], totalCount: 5 },
+        { status: secondCol.id, records: [{ id: 'r2' }], totalCount: 1 }
+      ];
+      spyGetBoardCards.mockRejectedValueOnce(new Error('500'));
+
+      const cards = cardsOf(await run({ dataCards }));
+
+      expect(cards[0]).toMatchObject({ records: [{ id: 'r1' }], totalCount: 5 });
+      expect(cards[0].error).toBeTruthy();
+      expect(cards[1]).toMatchObject({ records: [{ id: 'r2' }], totalCount: 1 });
+      expect(cards[1].error).toBeUndefined();
+    });
+
+    it('a failure before the request (broken journal settings) ends the loading too', async () => {
+      const state = { kanban: { [stateId]: { boardConfig: data.boardConfig, dataCards: [] } }, journals: { [stateId]: {} } };
+
+      const dispatched = await wrapRunSaga(
+        kanban.sagaGetData,
+        { ...payload, journalSetting: { ...data.journalSetting, sortBy: null } },
+        state
+      );
+
+      expect(spyGetBoardCards).not.toHaveBeenCalled();
+      expectFailedFirstLoad(dispatched);
+    });
+
+    // The load sagas run under takeEvery: the state may already belong to a newer load when the request fails.
+    it.each([
+      ['another board is open', { boardConfig: { id: 'other-board' } }],
+      ['the same board was reloaded (filter, preset, grouping)', {}]
+    ])('a late failure is ignored when %s', async (_name, newer) => {
+      const loaded = [{ status: 'some-id-1', records: [{ id: 'new' }], totalCount: 7 }];
+      const state = { kanban: { [stateId]: { boardConfig: data.boardConfig, dataCards: [] } }, journals: { [stateId]: {} } };
+      spyGetBoardCards.mockImplementationOnce(async () => {
+        state.kanban = { [stateId]: { boardConfig: data.boardConfig, dataCards: loaded, ...newer } };
+        throw new Error('timeout');
+      });
+
+      const dispatched = await wrapRunSaga(kanban.sagaGetData, payload, state);
+
+      expect(dispatched).toHaveLength(0);
+      expect(spyError).not.toHaveBeenCalled();
+    });
+
+    it('a late failure is ignored on another board even before its cards are reset', async () => {
+      const dataCards = [];
+      const state = { kanban: { [stateId]: { boardConfig: data.boardConfig, dataCards } }, journals: { [stateId]: {} } };
+      spyGetBoardCards.mockImplementationOnce(async () => {
+        state.kanban = { [stateId]: { boardConfig: { id: 'other-board' }, dataCards } };
+        throw new Error('timeout');
+      });
+
+      expect(await wrapRunSaga(kanban.sagaGetData, payload, state)).toHaveLength(0);
+      expect(spyError).not.toHaveBeenCalled();
+    });
+
+    it('the retry after a failure requests the columns again and clears the error', async () => {
+      spyGetBoardCards.mockRejectedValueOnce(new Error('500'));
+      const failed = cardsOf(await run());
+
+      spyGetBoardCards.mockImplementationOnce(({ columns }) => boardCardsFor(columns, () => ({ records: [{ id: 'r1' }], totalCount: 1 })));
+      const cards = cardsOf(await run({ dataCards: failed }));
+
+      cards.forEach(card => {
+        expect(card.records).toHaveLength(1);
+        expect(card.error).toBeUndefined();
+      });
+    });
+  });
+
+  it('sagaReloadBoardData > a silent refresh clears the error marker of the column', async () => {
+    const [column] = data.boardConfig.columns;
+    spyGetBoardCards.mockImplementationOnce(({ columns }) => boardCardsFor(columns, () => ({ records: [{ id: 'r1' }], totalCount: 1 })));
+
+    const dispatched = await wrapRunSaga(
+      kanban.sagaReloadBoardData,
+      { silent: true },
+      {
+        kanban: {
+          [stateId]: {
+            boardConfig: data.boardConfig,
+            formProps: data.formProps,
+            dataCards: [{ status: column.id, records: [{ id: 'r1' }], totalCount: 5, error: 'failed' }]
+          }
+        },
+        journals: { [stateId]: { journalConfig: data.journalConfig, journalSetting: data.journalSetting } }
+      }
+    );
+
+    expect(dispatched.find(d => d.type === setDataCards().type).payload.dataCards[0].error).toBeUndefined();
+  });
+
   it('sagaGetNextPage > there is _some data', async () => {
     const dispatched = await wrapRunSaga(
       kanban.sagaGetNextPage,

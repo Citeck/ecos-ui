@@ -163,6 +163,50 @@ describe('Kanban.componentDidUpdate — lazy paging gate', () => {
   });
 });
 
+describe('Kanban.isLoadFailed — a failed page stops the automatic paging (COREDEV-723)', () => {
+  const isLoadFailed = dataCards => makeInstance({ dataCards }).isLoadFailed();
+
+  it('is set when every incomplete column failed', () => {
+    expect(
+      isLoadFailed([
+        { records: [1], totalCount: 5, error: 'failed' },
+        { records: [1], totalCount: 1 }
+      ])
+    ).toBe(true);
+  });
+
+  it('is not set while a healthy column still has cards to load', () => {
+    expect(
+      isLoadFailed([
+        { records: [], totalCount: 0, error: 'failed' },
+        { records: [1], totalCount: 5 }
+      ])
+    ).toBe(false);
+  });
+
+  it('is not set without errors', () => {
+    expect(isLoadFailed([{ records: [1], totalCount: 5 }])).toBe(false);
+  });
+
+  it('componentDidUpdate does not request the page again after a failure', () => {
+    const instance = makeInstance({
+      columns: [{ id: 'OPEN' }],
+      totalCount: 5,
+      dataCards: [{ records: [1], totalCount: 5, error: 'failed' }]
+    });
+    instance.state = { ...instance.state, isInView: true, isDragging: false };
+
+    instance.componentDidUpdate({ ...instance.props, isLoading: true }, instance.state, null);
+
+    expect(instance.props.getNextPage).not.toHaveBeenCalled();
+
+    // The user scrolled away and came back to the bottom: one more attempt.
+    instance.componentDidUpdate(instance.props, { ...instance.state, isInView: false }, null);
+
+    expect(instance.props.getNextPage).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Kanban.componentDidUpdate — full reload starts the board over', () => {
   const makeReloadingInstance = ({ scrollTop = 0, ...props } = {}) => {
     const instance = makeInstance({ columns: [], kanbanSettings: {}, ...props });
