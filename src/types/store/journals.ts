@@ -186,6 +186,8 @@ export interface IInitJournalProps {
   journalId: string;
 
   force?: boolean;
+  forcePagination?: boolean;
+  search?: string;
   savePredicate?: boolean;
   customJournalMode?: boolean;
   customJournal?: string;

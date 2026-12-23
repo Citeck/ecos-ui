@@ -20,7 +20,7 @@ import {
   isTable
 } from '@/components/journals/Journals/constants';
 
-import { cancelReloadGrid, reloadGrid, setGrid } from '@/actions/journals';
+import { reloadGrid, setGrid } from '@/actions/journals';
 import { wrapArgs } from '@/helpers/redux';
 import { getSearchParams } from '@/helpers/urls';
 import { getBool } from '@/helpers/util';
@@ -50,8 +50,7 @@ const mapDispatchToProps = (dispatch, props) => {
 
   return {
     reloadGrid: options => dispatch(reloadGrid(w(options))),
-    setGridPagination: pagination => dispatch(setGrid(w({ pagination }))),
-    cancelReloadGrid: () => dispatch(cancelReloadGrid())
+    setGridPagination: pagination => dispatch(setGrid(w({ pagination })))
   };
 };
 
@@ -63,8 +62,7 @@ export class JournalsDashletPagination extends Component {
     maxHeightJournalData: PropTypes.number,
     fixedPageSize: PropTypes.number,
     reloadGrid: PropTypes.func,
-    setGridPagination: PropTypes.func,
-    cancelReloadGrid: PropTypes.func
+    setGridPagination: PropTypes.func
   };
 
   constructor(props) {
@@ -151,7 +149,6 @@ export class JournalsDashletPagination extends Component {
   };
 
   reloadGrid = pagination => {
-    this.props.cancelReloadGrid();
     this.props.reloadGrid({ pagination });
   };
 

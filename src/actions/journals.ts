@@ -130,7 +130,9 @@ export const getNextPage = createAction<WrapArgsType<{ searchPredicate?: Predica
 export const fetchBreadcrumbs = createAction<WrapArgsType<void>>(prefix + 'FETCH_BREADCRUMBS');
 export const setBreadcrumbs = createAction<WrapArgsType<IJournalState['breadcrumbs']>>(prefix + 'SET_BREADCRUMBS');
 
-export const cancelReloadGrid = createAction<void>(prefix + 'CANCEL_RELOAD_GRID');
-export const cancelLoadGrid = createAction<void>(prefix + 'CANCEL_LOAD_GRID');
-export const cancelInitJournal = createAction<void>(prefix + 'CANCEL_INIT_JOURNAL');
-export const cancelGoToPageJournal = createAction<void>(prefix + 'CANCEL_GO_TO_PAGE_JOURNAL');
+type CancelActionPayload = WrapArgsType<void> | { stateId?: string } | void;
+
+export const cancelReloadGrid = createAction<CancelActionPayload>(prefix + 'CANCEL_RELOAD_GRID');
+export const cancelLoadGrid = createAction<CancelActionPayload>(prefix + 'CANCEL_LOAD_GRID');
+export const cancelInitJournal = createAction<CancelActionPayload>(prefix + 'CANCEL_INIT_JOURNAL');
+export const cancelGoToPageJournal = createAction<CancelActionPayload>(prefix + 'CANCEL_GO_TO_PAGE_JOURNAL');

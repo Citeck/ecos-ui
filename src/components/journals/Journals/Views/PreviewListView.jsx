@@ -98,22 +98,33 @@ class PreviewListView extends React.Component {
       this.setState({ isClose: false }, () => this.props.initPreviewList());
     }
 
+    const isSearchChanged = urlParams[JUP.SEARCH] !== get(prevProps, ['urlParams', JUP.SEARCH]);
+    const isUserConfigChanged = urlParams[JUP.USER_CONFIG_ID] !== get(prevProps, ['urlParams', JUP.USER_CONFIG_ID]);
+
     if (prevProps.journalId !== journalId || (stateId && prevProps.stateId !== stateId) || this.state.isClose) {
       this.setState({ isClose: false }, () => this.props.getJournalsData({ force }));
-    }
-
-    if (urlParams[JUP.SEARCH] !== get(prevProps, ['urlParams', JUP.SEARCH])) {
-      this.props.reloadGrid();
-    }
-
-    // A reused/persisted journal tab (deduped by journalId) keeps its previously loaded grid when only
-    // userConfigId changes (e.g. an assistant "link to selection"), so the saved filter isn't re-applied.
-    // setUrl synchronously refreshes store.url before the saga reads userConfigId from it (didUpdate runs
-    // child-before-parent, so Journals' own setUrl hasn't fired yet). savePredicate:false prevents the new
-    // userConfig predicate from being overwritten by the stale one already in the store.
-    if (urlParams[JUP.USER_CONFIG_ID] !== get(prevProps, ['urlParams', JUP.USER_CONFIG_ID])) {
+    } else if (isUserConfigChanged) {
+      // A reused/persisted journal tab (deduped by journalId) keeps its previously loaded grid when only
+      // userConfigId changes (e.g. an assistant "link to selection"), so the saved filter isn't re-applied.
+      // setUrl synchronously refreshes store.url before the saga reads userConfigId from it (didUpdate runs
+      // child-before-parent, so Journals' own setUrl hasn't fired yet). savePredicate:false prevents the new
+      // userConfig predicate from being overwritten by the stale one already in the store.
       this.props.setUrl(urlParams);
-      this.props.getJournalsData({ force: true, savePredicate: false });
+      this.props.getJournalsData({
+        force: true,
+        savePredicate: false,
+        ...(isSearchChanged ? { forcePagination: true, search: urlParams[JUP.SEARCH] || '' } : {})
+      });
+    } else if (isSearchChanged) {
+      const { journalConfig, grid } = this.props;
+      const isGridReady = Boolean(get(journalConfig, 'id') && get(grid, 'journalId') === get(journalConfig, 'id'));
+      const search = urlParams[JUP.SEARCH] || '';
+
+      if (isGridReady) {
+        this.props.reloadGrid({ search, pagination: { skipCount: 0, page: 1 } });
+      } else {
+        this.props.getJournalsData({ force, forcePagination: true, search });
+      }
     }
   }
 

@@ -13,9 +13,16 @@ import { Well } from '@/components/common/form';
 import NoData from '@/components/common/icons/NoData';
 import Clock from '@/components/common/icons/global/Clock';
 import DefaultIcon from '../PreviewListContent/DefaultIcon';
-import { CLASSNAME_PREVIEW_LIST_CARD, HEIGHT_HEADER_TILES_PREVIEW_LIST, isPreviewList, isTable, PADDING_WELL_TILES_PREVIEW_LIST, SIZE_LISTVIEW_ITEM_TILES } from '@/components/journals/Journals/constants';
+import {
+  CLASSNAME_PREVIEW_LIST_CARD,
+  HEIGHT_HEADER_TILES_PREVIEW_LIST,
+  isPreviewList,
+  isTable,
+  PADDING_WELL_TILES_PREVIEW_LIST,
+  SIZE_LISTVIEW_ITEM_TILES
+} from '@/components/journals/Journals/constants';
 
-import { cancelReloadGrid, fetchBreadcrumbs, getNextPage, reloadGrid } from '@/actions/journals';
+import { fetchBreadcrumbs, getNextPage, reloadGrid } from '@/actions/journals';
 import EcosFormUtils from '@/components/forms/EcosForm/EcosFormUtils';
 import Breadcrumbs from '@/components/journals/Journals/Breadcrumbs';
 import { wrapArgs } from '@/helpers/redux';
@@ -57,7 +64,6 @@ const mapDispatchToProps = (dispatch, props) => {
 
   return {
     reloadGrid: options => dispatch(reloadGrid(w(options))),
-    cancelReloadGrid: () => dispatch(cancelReloadGrid()),
     getNextPage: () => dispatch(getNextPage(w())),
     fetchBreadcrumbs: () => dispatch(fetchBreadcrumbs(w()))
   };

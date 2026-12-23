@@ -17,7 +17,8 @@ import omit from 'lodash/omit';
 import set from 'lodash/set';
 import * as queryString from 'query-string';
 import { ParsedUrl } from 'query-string';
-import { call, put, all, race, select, take, takeEvery, takeLatest } from 'redux-saga/effects';
+import { Task } from 'redux-saga';
+import { call, cancel, cancelled, fork, put, all, select, take, takeEvery, takeLatest } from 'redux-saga/effects';
 
 import JournalsConverter, { buildTotalSumQuery } from '../dto/journals'; // the shortened path is '@/...' breaks the tests
 
@@ -48,6 +49,7 @@ import {
   reloadGrid,
   reloadJournalConfig,
   resetFiltering,
+  resetState,
   runSearch,
   saveDashlet,
   saveJournalSetting,
@@ -424,11 +426,6 @@ function* sagaGetJournalsData(
   { payload }: UnwrapArgsType<ReturnType<typeof getJournalsData>>
 ) {
   try {
-    if (get(payload, 'force')) {
-      yield put(cancelGoToPageJournal());
-      yield put(cancelReloadGrid());
-    }
-
     const url: IJournalState['url'] = yield select(selectUrl, stateId);
     const { journalId, journalSettingId = '', userConfigId } = url;
 
@@ -440,9 +437,15 @@ function* sagaGetJournalsData(
   }
 }
 
-function* getJournalSettings(api: ApiType, journalId: string, w: IJournalsExtraArgumentsStore['w'], stateId: string) {
+function* getJournalSettings(
+  api: ApiType,
+  journalId: string,
+  w: IJournalsExtraArgumentsStore['w'],
+  stateId: string,
+  journalConfigOverride?: IJournalState['journalConfig']
+) {
   const settings: IJournalState['journalSettings'] = yield call([PresetsServiceApi, PresetsServiceApi.getJournalPresets], { journalId });
-  const journalConfig: IJournalState['journalConfig'] = yield select(selectJournalConfig, stateId);
+  const journalConfig: IJournalState['journalConfig'] = journalConfigOverride || (yield select(selectJournalConfig, stateId));
   if (isArray(settings)) {
     settings.forEach(preset => {
       set(preset, 'settings.columns', JournalsConverter.filterColumnsByConfig(get(preset, 'columns'), journalConfig.columns));
@@ -458,8 +461,13 @@ export function* getJournalConfig(
     w,
     force,
     callback,
-    stateId
-  }: IJournalsExtraArgumentsStore & { force?: boolean; callback?: (createVariants?: JournalCreateVariantType[]) => void },
+    stateId,
+    skipDispatch
+  }: IJournalsExtraArgumentsStore & {
+    force?: boolean;
+    callback?: (createVariants?: JournalCreateVariantType[]) => void;
+    skipDispatch?: boolean;
+  },
   action: UnwrapArgsType<ReturnType<typeof reloadJournalConfig>>
 ) {
   const url: IJournalState['url'] = yield select(selectUrl, stateId);
@@ -476,7 +484,9 @@ export function* getJournalConfig(
     journalSettingId
   );
 
-  yield put(setJournalConfig(w(journalConfig)));
+  if (!skipDispatch) {
+    yield put(setJournalConfig(w(journalConfig)));
+  }
   if (isFunction(callback)) {
     yield call(callback, journalConfig.createVariants);
   }
@@ -925,7 +935,9 @@ export function* loadGrid(
     userConfigId,
     stateId,
     savePredicate,
-    forcePagination
+    forcePagination,
+    paginationOverride,
+    searchOverride
   }: {
     journalSettingId?: string;
     journalConfig: Partial<IJournalState['journalConfig']>;
@@ -933,128 +945,131 @@ export function* loadGrid(
     stateId: string;
     savePredicate?: boolean;
     forcePagination?: boolean;
+    paginationOverride?: IJournalState['grid']['pagination'];
+    searchOverride?: string;
   },
   w: IJournalsExtraArgumentsStore['w']
 ) {
-  const { canceled } = yield race({
-    task: call(function* () {
-      const initPredicate = savePredicate || false;
-      const isResetPagination = forcePagination || false;
-      const sharedSettings: Partial<IJournalState['journalSetting']> = yield getJournalSharedSettings(api, userConfigId) || {};
+  const initPredicate = savePredicate || false;
+  const isResetPagination = forcePagination || false;
+  const sharedSettings: Partial<IJournalState['journalSetting']> = yield getJournalSharedSettings(api, userConfigId) || {};
 
-      if (!isEmpty(sharedSettings) && !isEmpty(sharedSettings.columns)) {
-        sharedSettings.columns = yield JournalsService.resolveColumns(sharedSettings.columns);
-      }
+  if (!isEmpty(sharedSettings) && !isEmpty(sharedSettings.columns)) {
+    sharedSettings.columns = yield JournalsService.resolveColumns(sharedSettings.columns);
+  }
 
-      const journalSetting: IJournalState['journalSetting'] = yield getJournalSetting(
-        api,
-        { journalSettingId, journalConfig, sharedSettings, stateId, initPredicate },
-        w
-      );
-      const settings: IJournalState['journalSettings'] = yield select(selectJournalSettings, stateId);
-      const preset = settings.find(preset => preset.id === journalSettingId);
-      const url: IJournalState['url'] = yield select(selectUrl, stateId);
-      const journalData: IJournalState = yield select(selectJournalData, stateId);
+  const journalSetting: IJournalState['journalSetting'] = yield getJournalSetting(
+    api,
+    { journalSettingId, journalConfig, sharedSettings, stateId, initPredicate },
+    w
+  );
+  const settings: IJournalState['journalSettings'] = yield select(selectJournalSettings, stateId);
+  const preset = settings.find(preset => preset.id === journalSettingId);
+  const url: IJournalState['url'] = yield select(selectUrl, stateId);
+  const journalData: IJournalState = yield select(selectJournalData, stateId);
 
-      const dataPagination = get(journalData, 'grid.pagination') || DEFAULT_PAGINATION;
+  const dataPagination = get(journalData, 'grid.pagination') || DEFAULT_PAGINATION;
 
-      const pagination = !isResetPagination ? dataPagination : { ...dataPagination, page: 1, skipCount: 0 };
-      const originParams = getGridParams({ journalConfig, journalSetting: get(preset, 'settings', journalSetting), pagination });
-      const search = url.search || journalSetting.search;
-      const isSearching = get(journalData, 'searching', false);
-      const params: Pick<
-        IJournalState['grid'],
-        | 'attributes'
-        | 'groupActions'
-        | 'journalId'
-        | 'journalActions'
-        | 'sourceId'
-        | 'sortBy'
-        | 'columns'
-        | 'groupBy'
-        | 'isExpandedFromGrouped'
-        | 'predicates'
-        | 'pagination'
-        | 'grouping'
-        | 'searchPredicate'
-      > &
-        Partial<Pick<IJournalState['grid'], 'predicate' | 'createVariants'>> = {
-        ...originParams
-      };
+  const basePagination = !isResetPagination ? dataPagination : { ...dataPagination, page: 1, skipCount: 0 };
+  const pagination = paginationOverride || basePagination;
+  const originParams = getGridParams({ journalConfig, journalSetting: get(preset, 'settings', journalSetting), pagination });
+  const hasSearchOverride = searchOverride !== undefined;
+  const search = hasSearchOverride ? searchOverride : url.search || journalSetting.search;
+  const isSearching = get(journalData, 'searching', false);
+  const headerSearchEnabled = get(journalConfig, 'searchConfig.headerSearchEnabled', true);
+  const params: Pick<
+    IJournalState['grid'],
+    | 'attributes'
+    | 'groupActions'
+    | 'journalId'
+    | 'journalActions'
+    | 'sourceId'
+    | 'sortBy'
+    | 'columns'
+    | 'groupBy'
+    | 'isExpandedFromGrouped'
+    | 'predicates'
+    | 'pagination'
+    | 'grouping'
+    | 'searchPredicate'
+  > &
+    Partial<Pick<IJournalState['grid'], 'predicate' | 'createVariants'>> = {
+    ...originParams
+  };
 
-      yield put(setLoading(w(true)));
-      // A search reloads the page, so the unfiltered fetch here would be thrown away: the block
-      // below refetches with the search predicate. `isDeferredToSearch` remembers that this grid
-      // has no data yet and the search still owes it some.
-      const isDeferredToSearch = !!(isSearching && search);
-      let gridData: IJournalState['grid'] = isDeferredToSearch ? {} : yield getGridData(api, { ...originParams }, stateId);
-      let searchData = {};
+  yield put(setLoading(w(true)));
+  // A search reloads the page, so the unfiltered fetch here would be thrown away: the block
+  // below refetches with the search predicate. `isDeferredToSearch` remembers that this grid
+  // has no data yet and the search still owes it some.
+  const isDeferredToSearch = !!(isSearching && search);
+  let gridData: IJournalState['grid'] = isDeferredToSearch ? {} : yield getGridData(api, { ...originParams }, stateId);
+  let searchData = {};
 
-      const headerSearchEnabled = get(journalConfig, 'searchConfig.headerSearchEnabled', true);
+  if (headerSearchEnabled && search) {
+    yield put(setGrid(w({ search })));
+    searchData = { search };
+  } else if (headerSearchEnabled && !search) {
+    if (get(journalData, 'grid.search')) {
+      yield put(setGrid(w({ search: '' })));
+    }
+    searchData = { search: '' };
+  }
 
-      if (headerSearchEnabled && search) {
-        yield put(setGrid(w({ search })));
-        searchData = { search };
-      }
+  if (!hasSearchOverride && search && !url.search) {
+    const w = wrapArgs(stateId);
+    yield put(setUrl(w({ ...url, search })));
+  }
 
-      if (search && !url.search) {
-        const w = wrapArgs(stateId);
-        yield put(setUrl(w({ ...url, search })));
-      }
-
-      const searchPredicate: PredicateType = yield getSearchPredicate({ ...w({ stateId }), grid: { ...gridData, ...searchData } });
-
-      if (headerSearchEnabled && !isEmpty(searchPredicate)) {
-        params.searchPredicate = searchPredicate;
-        gridData = yield getGridData(api, params, stateId);
-
-        if (isSearching) {
-          yield put(setSearching(w(false)));
-        }
-      } else if (isDeferredToSearch) {
-        // A search text no column can search for — a padded number in a journal whose searchable
-        // columns are all numeric — leaves no predicate at all. Load the grid anyway:
-        // `setGrid` merges shallowly, so an empty `gridData` would leave the previous result on
-        // screen under a spinner that never stops. `sagaReloadGrid`/`sagaGetNextPage` never skip
-        // the fetch in the first place, which is why only this path needed the fallback.
-        gridData = yield getGridData(api, { ...originParams }, stateId);
-        yield put(setSearching(w(false)));
-      }
-
-      const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
-      let selectedRecords: string[] = [];
-
-      if (!!userConfigId && !isEmpty(sharedSettings.selectedItems)) {
-        selectedRecords = sharedSettings.selectedItems || [];
-      }
-
-      if (!isEmpty(gridData.columns)) {
-        gridData.columns = JournalsConverter.filterColumnsByConfig(gridData.columns, journalConfig.columns);
-      }
-
-      if (!isEmpty(gridData.predicate) && journalConfig.columns) {
-        JournalsConverter.filterPredicatesByConfigColumns(gridData.predicates, journalConfig.columns);
-      }
-
-      if (!isEmpty(params.predicate) && journalConfig.columns) {
-        JournalsConverter.filterPredicatesByConfigColumns(params.predicates, journalConfig.columns);
-      }
-
-      yield put(setGrid(w({ ...params, ...gridData, editingRules })));
-
-      if (get(params, 'grouping.groupBy', []).length) {
-        yield put(setLoadingGrid(w(false)));
-      }
-
-      yield put(setSelectedRecords(w(selectedRecords)));
-      yield put(setSelectAllRecordsVisible(w(false)));
-    }),
-    canceled: take(cancelLoadGrid().type)
+  const searchGridFallback =
+    isEmpty(gridData.columns) && isEmpty(get(journalData, 'grid.columns')) ? { columns: originParams.columns } : {};
+  const searchPredicate: PredicateType = yield getSearchPredicate({
+    ...w({ stateId }),
+    grid: { ...searchGridFallback, ...gridData, ...searchData }
   });
 
-  if (canceled) {
-    yield put(setLoading(w(false)));
+  if (headerSearchEnabled && !isEmpty(searchPredicate)) {
+    params.searchPredicate = searchPredicate;
+    gridData = yield getGridData(api, params, stateId);
+  } else if (isDeferredToSearch) {
+    // A search text no column can search for — a padded number in a journal whose searchable
+    // columns are all numeric — leaves no predicate at all. Load the grid anyway:
+    // `setGrid` merges shallowly, so an empty `gridData` would leave the previous result on
+    // screen under a spinner that never stops. `sagaReloadGrid`/`sagaGetNextPage` never skip
+    // the fetch in the first place, which is why only this path needed the fallback.
+    gridData = yield getGridData(api, { ...originParams }, stateId);
   }
+
+  if (isSearching) {
+    yield put(setSearching(w(false)));
+  }
+
+  const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
+  let selectedRecords: string[] = [];
+
+  if (!!userConfigId && !isEmpty(sharedSettings.selectedItems)) {
+    selectedRecords = sharedSettings.selectedItems || [];
+  }
+
+  if (!isEmpty(gridData.columns)) {
+    gridData.columns = JournalsConverter.filterColumnsByConfig(gridData.columns, journalConfig.columns);
+  }
+
+  if (!isEmpty(gridData.predicate) && journalConfig.columns) {
+    JournalsConverter.filterPredicatesByConfigColumns(gridData.predicates, journalConfig.columns);
+  }
+
+  if (!isEmpty(params.predicate) && journalConfig.columns) {
+    JournalsConverter.filterPredicatesByConfigColumns(params.predicates, journalConfig.columns);
+  }
+
+  yield put(setGrid(w({ ...params, ...gridData, editingRules })));
+
+  if (get(params, 'grouping.groupBy', []).length) {
+    yield put(setLoadingGrid(w(false)));
+  }
+
+  yield put(setSelectedRecords(w(selectedRecords)));
+  yield put(setSelectAllRecordsVisible(w(false)));
 }
 
 function* getGridEditingRules(api: ApiType, gridData: Partial<IJournalState['grid']>) {
@@ -1108,100 +1123,171 @@ function* sagaReloadGrid(
   { payload = {} }: UnwrapArgsType<ReturnType<typeof reloadGrid>>
 ) {
   try {
-    const { canceled } = yield race({
-      task: call(function* () {
-        yield put(setLoading(w(true)));
-        yield put(setLoadingGrid(w(true)));
+    yield put(setLoading(w(true)));
+    yield put(setLoadingGrid(w(true)));
 
-        const journalData: IJournalState = yield select(selectJournalData, stateId);
+    const journalData: IJournalState = yield select(selectJournalData, stateId);
 
-        if (get(payload, 'predicates')) {
-          yield put(setGrid(w({ predicates: payload.predicates })));
-        }
+    if (get(payload, 'predicates')) {
+      yield put(setGrid(w({ predicates: payload.predicates })));
+    }
 
-        const { grid, selectAllRecordsVisible, selectedRecords, excludedRecords, journalConfig } = journalData;
+    const { grid, selectAllRecordsVisible, selectedRecords, excludedRecords, journalConfig, searching: isSearching } = journalData;
 
-        const { pagination: gridPagination } = grid || {};
-        const { pagination: payloadPagination } = payload;
-        const pagination = { ...gridPagination, ...payloadPagination };
-
-        const searchPredicate = get(payload, 'searchPredicate') || (yield getSearchPredicate({ stateId }));
-        const params = { ...grid, ...payload, pagination, searchPredicate };
-
-        params.attributes = {
-          ...params.attributes,
-          ...attsForListView,
-          ...journalConfig.listViewInfo
-        };
-
-        const gridData: IJournalState['grid'] = yield getGridData(api, params, stateId);
-        const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
-        const pageRecords = get(gridData, 'data', []).map(item => item.id);
-
-        let columns: IJournalState['grid']['columns'] = get(params, 'columns');
-        let _selectedRecords = isArray(selectedRecords) ? selectedRecords : [];
-        let _selectAllPageRecords = false;
-
-        if (selectAllRecordsVisible) {
-          _selectedRecords = pageRecords.filter(rec => !excludedRecords.includes(rec));
-        }
-
-        if (pageRecords.length > 0 && pageRecords.every(rec => _selectedRecords.includes(rec))) {
-          _selectAllPageRecords = true;
-        }
-
-        // We keep the column order from "params", but the arguments from "gridData".
-        if (!columns || (isArray(columns) && columns.length === 0)) {
-          columns = get(gridData, 'columns', []);
-        } else {
-          columns = columns.map(column => {
-            const isSameName = (col: JournalColumnType) => col.name === column.name;
-            const isGroupingCountAll = (col: JournalColumnType) => column.column === GROUPING_COUNT_ALL && column.column === col.column;
-
-            const findCol = get(gridData, 'columns', []).find(col => isSameName(col) || (column.column && isGroupingCountAll(col)));
-
-            if (findCol) {
-              return findCol;
-            }
-
-            return column;
-          });
-        }
-
-        const gridParams = { ...params, ...gridData, editingRules, columns };
-        yield put(setSelectAllPageRecords(w(_selectAllPageRecords)));
-        yield put(setSelectedRecords(w(_selectedRecords)));
-        yield put(setGrid(w(gridParams)));
-
-        const predicates = [];
-        if (journalData?.predicate) {
-          predicates.push(journalData.predicate);
-        }
-        if (journalData?.journalConfig.predicate) {
-          predicates.push(journalData.journalConfig.predicate);
-        }
-
-        if (isEmpty(payload.groupBy) && journalData?.journalConfig?.columns && journalData?.journalConfig?.id) {
-          yield getColumnsSum(api, w, journalData.journalConfig.columns, predicates, {
-            gridQuery: gridParams.query,
-            sourceId: journalData.journalConfig.sourceId
-          });
-        } else {
-          yield put(setFooterValue(w(null)));
-        }
-
-        yield put(setForceUpdate(w(true)));
+    if (!journalConfig?.id) {
+      const url: IJournalState['url'] = yield select(selectUrl, stateId);
+      if (url?.journalId) {
+        yield put(getJournalsData(w({ force: true })));
+      } else {
         yield put(setLoading(w(false)));
         yield put(setLoadingGrid(w(false)));
-      }),
-      canceled: take(cancelReloadGrid().type)
-    });
+      }
+      return;
+    }
 
-    if (canceled) {
+    const hasSearchOverride = Object.prototype.hasOwnProperty.call(payload, 'search');
+    const headerSearchEnabled = get(journalConfig, 'searchConfig.headerSearchEnabled', true);
+    const nextSearch = hasSearchOverride ? (headerSearchEnabled ? payload.search || '' : '') : undefined;
+
+    // If a previous initJournal/selectJournal failed after committing journalConfig but before setGrid,
+    // grid is missing or still belongs to the old journal — reload the current journal cleanly instead.
+    if (grid?.journalId !== journalConfig.id) {
+      const url: IJournalState['url'] = yield select(selectUrl, stateId);
+      const isMatchingUrlJournal = Boolean(
+        url?.journalId && (url.journalId === journalConfig.id || url.journalId.endsWith(`@${journalConfig.id}`))
+      );
+      const paginationOverride = payload.pagination
+        ? { ...(get(grid, 'pagination') || DEFAULT_PAGINATION), ...payload.pagination }
+        : undefined;
+
+      yield loadGrid(
+        api,
+        {
+          journalSettingId: isMatchingUrlJournal ? url.journalSettingId || '' : undefined,
+          journalConfig,
+          userConfigId: isMatchingUrlJournal ? url.userConfigId : undefined,
+          stateId,
+          paginationOverride,
+          ...(hasSearchOverride ? { searchOverride: nextSearch } : {})
+        },
+        w
+      );
+
+      const updatedJournalData: IJournalState = yield select(selectJournalData, stateId);
+      const predicates = [];
+      if (updatedJournalData?.predicate) {
+        predicates.push(updatedJournalData.predicate);
+      }
+      if (journalConfig.predicate) {
+        predicates.push(journalConfig.predicate);
+      }
+
+      if (isEmpty(payload.groupBy) && journalConfig.columns && journalConfig.columns.length) {
+        yield getColumnsSum(api, w, journalConfig.columns, predicates, {
+          gridQuery: get(updatedJournalData, 'grid.query'),
+          sourceId: journalConfig.sourceId
+        });
+      } else {
+        yield put(setFooterValue(w(null)));
+      }
+
+      yield put(setForceUpdate(w(true)));
       yield put(setLoading(w(false)));
       yield put(setLoadingGrid(w(false)));
+      return;
     }
+
+    const { pagination: gridPagination } = grid || {};
+    const { pagination: payloadPagination } = payload;
+    const pagination = { ...gridPagination, ...payloadPagination };
+
+    if (hasSearchOverride && nextSearch !== get(grid, 'search', '')) {
+      yield put(setGrid(w({ search: nextSearch })));
+    }
+
+    const searchGridOverride = hasSearchOverride ? { ...grid, ...payload, search: nextSearch } : undefined;
+    const searchPredicate = get(payload, 'searchPredicate') || (yield getSearchPredicate({ stateId, grid: searchGridOverride }));
+    const params = {
+      ...grid,
+      ...payload,
+      ...(hasSearchOverride ? { search: nextSearch } : {}),
+      pagination,
+      searchPredicate
+    };
+
+    params.attributes = {
+      ...params.attributes,
+      ...attsForListView,
+      ...journalConfig.listViewInfo
+    };
+
+    const gridData: IJournalState['grid'] = yield getGridData(api, params, stateId);
+    if (isSearching) {
+      yield put(setSearching(w(false)));
+    }
+
+    const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
+    const pageRecords = get(gridData, 'data', []).map(item => item.id);
+
+    let columns: IJournalState['grid']['columns'] = get(params, 'columns');
+    let _selectedRecords = isArray(selectedRecords) ? selectedRecords : [];
+    let _selectAllPageRecords = false;
+
+    if (selectAllRecordsVisible) {
+      _selectedRecords = pageRecords.filter(rec => !excludedRecords.includes(rec));
+    }
+
+    if (pageRecords.length > 0 && pageRecords.every(rec => _selectedRecords.includes(rec))) {
+      _selectAllPageRecords = true;
+    }
+
+    // We keep the column order from "params", but the arguments from "gridData".
+    if (!columns || (isArray(columns) && columns.length === 0)) {
+      columns = get(gridData, 'columns', []);
+    } else {
+      columns = columns.map(column => {
+        const isSameName = (col: JournalColumnType) => col.name === column.name;
+        const isGroupingCountAll = (col: JournalColumnType) => column.column === GROUPING_COUNT_ALL && column.column === col.column;
+
+        const findCol = get(gridData, 'columns', []).find(col => isSameName(col) || (column.column && isGroupingCountAll(col)));
+
+        if (findCol) {
+          return findCol;
+        }
+
+        return column;
+      });
+    }
+
+    const gridParams = { ...params, ...gridData, editingRules, columns };
+    yield put(setSelectAllPageRecords(w(_selectAllPageRecords)));
+    yield put(setSelectedRecords(w(_selectedRecords)));
+    yield put(setGrid(w(gridParams)));
+
+    const predicates = [];
+    if (journalData?.predicate) {
+      predicates.push(journalData.predicate);
+    }
+    if (journalData?.journalConfig.predicate) {
+      predicates.push(journalData.journalConfig.predicate);
+    }
+
+    if (isEmpty(payload.groupBy) && journalData?.journalConfig?.columns && journalData?.journalConfig?.id) {
+      yield getColumnsSum(api, w, journalData.journalConfig.columns, predicates, {
+        gridQuery: gridParams.query,
+        sourceId: journalData.journalConfig.sourceId
+      });
+    } else {
+      yield put(setFooterValue(w(null)));
+    }
+
+    yield put(setForceUpdate(w(true)));
+    yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
   } catch (e) {
+    yield put(setSearching(w(false)));
+    yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
     console.error('[journals sagaReloadGrid saga error', e);
   }
 }
@@ -1219,74 +1305,78 @@ function* sagaSaveDashlet({ api, w }: IJournalsExtraArgumentsStore, action: Unwr
 
 function* sagaInitJournal({ api, stateId, w }: IJournalsExtraArgumentsStore, { payload }: UnwrapArgsType<ReturnType<typeof initJournal>>) {
   try {
-    yield race({
-      task: call(function* () {
-        yield put(setJournalExpandableProp(w(false)));
-        yield put(setLoading(w(true)));
+    yield put(setJournalExpandableProp(w(false)));
+    yield put(setLoading(w(true)));
+    yield put(setLoadingGrid(w(true)));
 
-        const { journalId, userConfigId, customJournal, customJournalMode, force } = payload;
-        const id = !customJournalMode || !customJournal ? journalId : customJournal;
-        const { savePredicate = true } = payload;
-        let { journalSettingId } = payload;
-        let { journalConfig }: IJournalState = yield select(selectJournalData, stateId);
+    const { journalId, userConfigId, customJournal, customJournalMode, force, forcePagination } = payload;
+    const hasSearchOverride = Object.prototype.hasOwnProperty.call(payload, 'search');
+    const id = !customJournalMode || !customJournal ? journalId : customJournal;
+    const { savePredicate = true } = payload;
+    let { journalSettingId } = payload;
+    let { journalConfig }: IJournalState = yield select(selectJournalData, stateId);
 
-        const isEmptyConfig = isEqual(journalConfig, emptyJournalConfig);
-        const isNotExistsJournal: boolean = yield call([JournalsService, JournalsService.isNotExistsJournal], id);
+    const isEmptyConfig = isEqual(journalConfig, emptyJournalConfig);
+    const isNotExistsJournal: boolean = yield call([JournalsService, JournalsService.isNotExistsJournal], id);
 
-        yield put(setJournalExistStatus(w(!isNotExistsJournal)));
+    yield put(setJournalExistStatus(w(!isNotExistsJournal)));
 
-        if (isEmpty(journalConfig) || isEmptyConfig || force) {
-          journalConfig = yield getJournalConfig(
-            { api, w, force, stateId },
-            {
-              payload: {
-                journalId: id
-              }
-            }
-          );
-
-          if (journalConfig.id) {
-            yield getJournalSettings(api, journalConfig.id, w, stateId);
-          }
-
-          const settings: IJournalState['journalSettings'] = yield select(selectJournalSettings, stateId);
-          const selectedPreset = settings.find(setting => setting.id === journalSettingId);
-
-          if (isEmpty(selectedPreset)) {
-            journalSettingId = get(settings, '0.id', '');
+    if (isEmpty(journalConfig) || isEmptyConfig || force) {
+      journalConfig = yield getJournalConfig(
+        { api, w, force, stateId, skipDispatch: true },
+        {
+          payload: {
+            journalId: id
           }
         }
+      );
 
-        if (!isEmpty(journalConfig.listViewInfo)) {
-          yield put(setIsEnabledPreviewList(w(true)));
-          yield put(setLoadingPreviewList(w(false)));
-          yield put(setPreviewListConfig(w(journalConfig.listViewInfo)));
-        }
+      if (journalConfig.id) {
+        yield getJournalSettings(api, journalConfig.id, w, stateId, journalConfig);
+      }
 
-        yield loadGrid(
-          api,
-          {
-            journalSettingId,
-            journalConfig,
-            userConfigId,
-            stateId,
-            savePredicate
-          },
-          (...data) => ({ ...w(...data) })
-        );
+      yield put(setJournalConfig(w(journalConfig)));
 
-        const { predicate, grid } = yield select(selectJournalData, stateId);
-        const predicates = [predicate, journalConfig.predicate];
+      const settings: IJournalState['journalSettings'] = yield select(selectJournalSettings, stateId);
+      const selectedPreset = settings.find(setting => setting.id === journalSettingId);
 
-        if (journalConfig?.columns) {
-          yield getColumnsSum(api, w, journalConfig.columns, predicates, { gridQuery: grid.query, sourceId: journalConfig.sourceId });
-        }
-        yield put(setLoading(w(false)));
-      }),
-      canceled: take(cancelInitJournal().type)
-    });
-  } catch (e) {
+      if (isEmpty(selectedPreset)) {
+        journalSettingId = get(settings, '0.id', '');
+      }
+    }
+
+    if (!isEmpty(journalConfig.listViewInfo)) {
+      yield put(setIsEnabledPreviewList(w(true)));
+      yield put(setLoadingPreviewList(w(false)));
+      yield put(setPreviewListConfig(w(journalConfig.listViewInfo)));
+    }
+
+    yield loadGrid(
+      api,
+      {
+        journalSettingId,
+        journalConfig,
+        userConfigId,
+        stateId,
+        savePredicate,
+        forcePagination,
+        ...(hasSearchOverride ? { searchOverride: payload.search || '' } : {})
+      },
+      (...data) => ({ ...w(...data) })
+    );
+
+    const { predicate, grid } = yield select(selectJournalData, stateId);
+    const predicates = [predicate, journalConfig.predicate];
+
+    if (journalConfig?.columns) {
+      yield getColumnsSum(api, w, journalConfig.columns, predicates, { gridQuery: grid.query, sourceId: journalConfig.sourceId });
+    }
     yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
+  } catch (e) {
+    yield put(setSearching(w(false)));
+    yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
     console.error('[journals sagaInitJournal saga error', e);
   }
 }
@@ -1366,14 +1456,16 @@ function* sagaSelectPreset({ api, stateId, w }: IJournalsExtraArgumentsStore, ac
     const { journalConfig } = yield select(selectJournalData, stateId);
 
     yield put(setLoading(w(true)));
-    yield put(cancelGoToPageJournal());
-    yield put(cancelReloadGrid());
-    yield put(cancelLoadGrid());
+    yield put(setLoadingGrid(w(true)));
 
     yield call(api.journals.setLsJournalSettingId, journalConfig.id, journalSettingId);
     yield loadGrid(api, { journalSettingId, journalConfig, stateId, forcePagination: true }, w);
     yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
   } catch (e) {
+    yield put(setSearching(w(false)));
+    yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
     console.error('[journals sagaSelectPreset saga error', e);
   }
 }
@@ -1383,17 +1475,26 @@ function* sagaSelectJournal({ api, stateId, w }: IJournalsExtraArgumentsStore, a
     const journalId = action.payload;
 
     yield put(setLoading(w(true)));
+    yield put(setLoadingGrid(w(true)));
 
-    const journalConfig: IJournalState['journalConfig'] = yield getJournalConfig({ api, w, stateId }, { payload: { journalId } });
+    const journalConfig: IJournalState['journalConfig'] = yield getJournalConfig(
+      { api, w, stateId, skipDispatch: true },
+      { payload: { journalId } }
+    );
 
     if (journalConfig) {
       if (journalConfig.id) {
-        yield getJournalSettings(api, journalConfig.id, w, stateId);
+        yield getJournalSettings(api, journalConfig.id, w, stateId, journalConfig);
       }
+      yield put(setJournalConfig(w(journalConfig)));
       yield loadGrid(api, { journalConfig, stateId }, w);
     }
     yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
   } catch (e) {
+    yield put(setSearching(w(false)));
+    yield put(setLoading(w(false)));
+    yield put(setLoadingGrid(w(false)));
     console.error('[journals sagaSelectJournal saga error', e);
   }
 }
@@ -1625,8 +1726,6 @@ function* sagaApplyJournalSetting(
   action: UnwrapArgsType<ReturnType<typeof applyJournalSetting>>
 ) {
   try {
-    yield put(cancelReloadGrid());
-
     const { settings } = action.payload;
     const { columns, groupBy = [], sortBy, predicate, grouping } = settings;
     const predicates = beArray(predicate);
@@ -1679,133 +1778,129 @@ function* sagaGoToJournalsPage(
   action: UnwrapArgsType<ReturnType<typeof goToJournalsPage>>
 ) {
   try {
-    const { canceled } = yield race({
-      task: call(function* () {
-        yield put(setLoading(w(true)));
+    yield put(setLoading(w(true)));
+    yield put(setLoadingGrid(w(true)));
 
-        const journalData: IJournalState = yield select(selectJournalData, stateId);
-        const { journalConfig, grid } = journalData || {};
-        const { columns, groupBy = [] } = grid;
-        const { criteria = [], predicate = {} } = journalConfig.meta || {};
+    const journalData: IJournalState = yield select(selectJournalData, stateId);
+    const { journalConfig, grid } = journalData || {};
+    const { columns, groupBy = [] } = grid;
+    const { criteria = [], predicate = {} } = journalConfig.meta || {};
 
-        const settingColumns = get(journalData, 'journalSetting.columns', columns);
-        let row = cloneDeep(action.payload);
-        let id = journalConfig.id || '';
-        let filter: PredicateType | null = null;
+    const settingColumns = get(journalData, 'journalSetting.columns', columns);
+    let row = cloneDeep(action.payload);
+    let id = journalConfig.id || '';
+    let filter: PredicateType | null = null;
 
-        if (id === 'event-lines-stat') {
-          //todo: move to journal config
-          let eventTypeId = row['groupBy__type'];
+    if (id === 'event-lines-stat') {
+      //todo: move to journal config
+      let eventTypeId = row['groupBy__type'];
 
-          if (eventTypeId && isString(eventTypeId)) {
-            eventTypeId = eventTypeId.replace(`${SourcesId.TYPE}@line-`, '');
-            id = 'event-lines-' + eventTypeId;
-            NotificationManager.info('', t('notification.journal-will-be-opened-soon'), 1000);
-            PageService.changeUrlLink('/v2/journals?journalId=' + id, { updateUrl: true });
+      if (eventTypeId && isString(eventTypeId)) {
+        eventTypeId = eventTypeId.replace(`${SourcesId.TYPE}@line-`, '');
+        id = 'event-lines-' + eventTypeId;
+        NotificationManager.info('', t('notification.journal-will-be-opened-soon'), 1000);
+        PageService.changeUrlLink('/v2/journals?journalId=' + id, { updateUrl: true });
 
-            return;
-          } else {
-            console.error("[journals sagaGoToJournalsPage] Target journal can't be resolved", row);
-          }
-        } else {
-          const journalType = (getFirst(criteria) || {}).value || (predicate.val as string);
+        return;
+      } else {
+        console.error("[journals sagaGoToJournalsPage] Target journal can't be resolved", row);
+      }
+    } else {
+      const journalType = (getFirst(criteria) || {}).value || (predicate.val as string);
 
-          if (journalType && journalConfig.groupBy && journalConfig.groupBy.length) {
-            const config: ApiJournalConfigJsonType = yield call(JournalsService.getJournalConfig, `alf_${encodeURI(journalType)}`);
-            id = config.id;
-          }
+      if (journalType && journalConfig.groupBy && journalConfig.groupBy.length) {
+        const config: ApiJournalConfigJsonType = yield call(JournalsService.getJournalConfig, `alf_${encodeURI(journalType)}`);
+        id = config.id;
+      }
 
-          if (groupBy.length) {
-            for (const key in row) {
-              if (!row.hasOwnProperty(key)) {
-                continue;
-              }
-
-              const value = row[key];
-
-              if (value && !isString(value) && value.str) {
-                //row[key] = value.str;
-              }
-            }
-          } else {
-            const attributes: Record<string, string> = {};
-
-            columns.forEach(c => (attributes[c.attribute] = `${c.attribute}?str`));
-            row = yield call(api.journals.getRecord, { id: row.id, attributes: attributes }) || row;
+      if (groupBy.length) {
+        for (const key in row) {
+          if (!row.hasOwnProperty(key)) {
+            continue;
           }
 
-          filter = ParserPredicate.getGroupedRowPredicate({ row, columns, groupBy, predicate: journalData.predicate });
+          const value = row[key];
+
+          if (value && !isString(value) && value.str) {
+            //row[key] = value.str;
+          }
         }
+      } else {
+        const attributes: Record<string, string> = {};
 
-        if (filter) {
-          yield call(api.journals.setLsJournalSettingId, get(journalData, 'journalSetting.id', id), '');
+        columns.forEach(c => (attributes[c.attribute] = `${c.attribute}?str`));
+        row = yield call(api.journals.getRecord, { id: row.id, attributes: attributes }) || row;
+      }
+
+      filter = ParserPredicate.getGroupedRowPredicate({ row, columns, groupBy, predicate: journalData.predicate });
+    }
+
+    if (filter) {
+      yield call(api.journals.setLsJournalSettingId, get(journalData, 'journalSetting.id', id), '');
+    }
+
+    if (isArray(journalConfig.columns) && isArray(settingColumns) && settingColumns.length < journalConfig.columns.length) {
+      const settingColumnsIds = settingColumns.map(item => JournalsConverter.getColumnId(item));
+      journalConfig.columns.forEach(
+        column => !settingColumnsIds.includes(JournalsConverter.getColumnId(column)) && settingColumns.push(column)
+      );
+    }
+
+    const gridColumns = JournalsConverter.filterColumnsByConfig(settingColumns, journalConfig.columns);
+    const pagination = get(journalData, 'grid.pagination', DEFAULT_PAGINATION);
+
+    const params = getGridParams({
+      journalConfig,
+      journalSetting: {
+        ...journalData.journalSetting,
+        groupBy: [],
+        grouping: {
+          columns: [],
+          groupBy: [],
+          needCount: false
         }
-
-        if (isArray(journalConfig.columns) && isArray(settingColumns) && settingColumns.length < journalConfig.columns.length) {
-          const settingColumnsIds = settingColumns.map(item => JournalsConverter.getColumnId(item));
-          journalConfig.columns.forEach(
-            column => !settingColumnsIds.includes(JournalsConverter.getColumnId(column)) && settingColumns.push(column)
-          );
-        }
-
-        const gridColumns = JournalsConverter.filterColumnsByConfig(settingColumns, journalConfig.columns);
-        const pagination = get(journalData, 'grid.pagination', DEFAULT_PAGINATION);
-
-        const params = getGridParams({
-          journalConfig,
-          journalSetting: {
-            ...journalData.journalSetting,
-            groupBy: [],
-            grouping: {
-              columns: [],
-              groupBy: [],
-              needCount: false
-            }
-          },
-          pagination
-        });
-        const predicateValue = filter || get(params, 'predicates[0]') || [];
-        set(params, 'predicates', [predicateValue]);
-        set(params, 'columns', gridColumns);
-        const gridData: Partial<IJournalState['grid']> = yield getGridData(api, { ...params, fromGroupBy: true }, stateId);
-        const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
-        yield put(setPredicate(w(predicateValue)));
-        yield put(setJournalSetting(w({ ...journalData.journalSetting, predicate: predicateValue })));
-        yield put(setSelectedRecords(w([])));
-        yield put(setSelectAllRecordsVisible(w(false)));
-        yield put(
-          setGrid(
-            w({
-              ...params,
-              ...gridData,
-              columns: gridColumns,
-              editingRules,
-              isExpandedFromGrouped: true
-            })
-          )
-        );
-
-        const predicates = [journalData.predicate, journalData.journalConfig.predicate, ...params.predicates];
-
-        if (journalConfig.columns && journalData.journalConfig?.id) {
-          const { grid }: IJournalState = yield select(selectJournalData, stateId);
-          yield getColumnsSum(api, w, journalConfig.columns, predicates, { gridQuery: grid.query, sourceId: journalConfig.sourceId });
-        }
-      }),
-      canceled: take(cancelGoToPageJournal().type)
+      },
+      pagination
     });
+    const predicateValue = filter || get(params, 'predicates[0]') || [];
+    set(params, 'predicates', [predicateValue]);
+    set(params, 'columns', gridColumns);
+    const gridData: Partial<IJournalState['grid']> = yield getGridData(api, { ...params, fromGroupBy: true }, stateId);
+    const editingRules: IJournalState['grid']['editingRules'] = yield getGridEditingRules(api, gridData);
+    yield put(setPredicate(w(predicateValue)));
+    yield put(setJournalSetting(w({ ...journalData.journalSetting, predicate: predicateValue })));
+    yield put(setSelectedRecords(w([])));
+    yield put(setSelectAllRecordsVisible(w(false)));
+    yield put(
+      setGrid(
+        w({
+          ...params,
+          ...gridData,
+          columns: gridColumns,
+          editingRules,
+          isExpandedFromGrouped: true
+        })
+      )
+    );
 
-    if (canceled) {
-      yield put(setLoading(w(false)));
+    const predicates = [journalData.predicate, journalData.journalConfig.predicate, ...params.predicates];
+
+    if (journalConfig.columns && journalData.journalConfig?.id) {
+      const { grid }: IJournalState = yield select(selectJournalData, stateId);
+      yield getColumnsSum(api, w, journalConfig.columns, predicates, { gridQuery: grid.query, sourceId: journalConfig.sourceId });
     }
   } catch (e) {
     console.error('[journals sagaGoToJournalsPage saga error]', e);
   } finally {
-    yield put(setLoading(w(false)));
+    const isCancelled: boolean = yield cancelled();
+    if (!isCancelled) {
+      yield put(setLoading(w(false)));
+      yield put(setLoadingGrid(w(false)));
+    }
   }
 }
 
-function* getSearchPredicate({ stateId, grid }: { stateId: string; grid?: IJournalState['grid'] }) {
+function* getSearchPredicate({ stateId, grid }: { stateId: string; grid?: Partial<IJournalState['grid']> }) {
   try {
     const journalData: IJournalState = yield select(selectJournalData, stateId);
     const { journalConfig } = journalData;
@@ -1984,19 +2079,34 @@ export function* sagaGetNextPage(
     const totalCount: number = yield select(selectJournalTotalCount, stateId);
 
     const nextSkipCount = pagination.page * pagination.maxItems;
-    pagination.skipCount = nextSkipCount;
-    pagination.page += 1;
-
-    params.pagination = pagination;
 
     if (totalCount > nextSkipCount) {
+      const nextPagination: PaginationType = {
+        ...pagination,
+        skipCount: nextSkipCount,
+        page: pagination.page + 1
+      };
+      params.pagination = nextPagination;
+
       const newGridData: IJournalState['grid'] = yield getGridData(api, params, stateId, true);
-      yield put(setGrid(w({ ...newGridData, data: [...grid.data, ...newGridData.data] })));
+      yield put(
+        setGrid(
+          w({
+            ...newGridData,
+            pagination: nextPagination,
+            data: [...grid.data, ...newGridData.data]
+          })
+        )
+      );
     }
   } catch (e) {
     console.error('[journals sagaGetNextPage saga error', e);
   } finally {
-    yield put(setLoadingGrid(w(false)));
+    const isCancelled: boolean = yield cancelled();
+    if (!isCancelled) {
+      yield put(setLoadingGrid(w(false)));
+      yield put(setLoading(w(false)));
+    }
   }
 }
 
@@ -2033,15 +2143,220 @@ function* sagaCheckHierarchyEnabled({ stateId, w }: IJournalsExtraArgumentsStore
   }
 }
 
+const GRID_LOAD_WORKERS: Record<string, (ea: IJournalsExtraArgumentsStore, action: any) => any> = {
+  [initJournal.toString()]: sagaInitJournal,
+  [reloadGrid.toString()]: sagaReloadGrid,
+  [selectPreset.toString()]: sagaSelectPreset,
+  [selectJournal.toString()]: sagaSelectJournal,
+  [goToJournalsPage.toString()]: sagaGoToJournalsPage,
+  [getNextPage.toString()]: sagaGetNextPage
+};
+
+const SETTINGS_CANCELING_GRID_LOAD_ACTIONS = [initJournal.toString(), selectPreset.toString(), selectJournal.toString()];
+
+const STALE_DURING_JOURNAL_SWITCH_ACTIONS = [
+  reloadGrid.toString(),
+  getNextPage.toString(),
+  goToJournalsPage.toString(),
+  selectPreset.toString()
+];
+
+const CANCEL_GRID_LOAD_ACTIONS = [
+  cancelInitJournal.toString(),
+  cancelLoadGrid.toString(),
+  cancelReloadGrid.toString(),
+  cancelGoToPageJournal.toString()
+];
+
+type TrackedTask = {
+  task?: Task;
+  actionType: string;
+  hasUserConfig?: boolean;
+};
+
+function* clearLoadingFooterIfNeeded(stateId: string, w: IJournalsExtraArgumentsStore['w']) {
+  const journalData: IJournalState = yield select(selectJournalData, stateId);
+  const footerValue = get(journalData, 'footerValue');
+
+  if (footerValue && typeof footerValue === 'object' && Object.values(footerValue).includes('loading')) {
+    yield put(setFooterValue(w(null)));
+  }
+}
+
+function* cancelTrackedTask(tasks: Map<string, TrackedTask>, stateId: string) {
+  const prevEntry = tasks.get(stateId);
+
+  if (prevEntry) {
+    tasks.delete(stateId);
+
+    if (prevEntry.task && prevEntry.task.isRunning()) {
+      yield cancel(prevEntry.task);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function* forkExclusiveByStateId(
+  tasks: Map<string, TrackedTask>,
+  stateId: string,
+  ea: IJournalsExtraArgumentsStore,
+  worker: (ea: IJournalsExtraArgumentsStore, action: any) => any,
+  action: { type: string; payload?: any },
+  clearFooterOnFinish = false
+) {
+  yield call(cancelTrackedTask, tasks, stateId);
+
+  const hasUserConfig = Boolean(get(action, 'payload._args.userConfigId') || get(action, 'payload.userConfigId'));
+  const entry: TrackedTask = { actionType: action.type, hasUserConfig };
+  const task: Task = yield fork(function* () {
+    try {
+      yield call(wrapSaga, { ...ea, saga: worker }, action);
+    } finally {
+      const isCancelled: boolean = yield cancelled();
+      if (tasks.get(stateId) === entry) {
+        tasks.delete(stateId);
+      }
+      if (!isCancelled && clearFooterOnFinish) {
+        yield call(clearLoadingFooterIfNeeded, stateId, wrapArgs(stateId));
+      }
+    }
+  });
+
+  entry.task = task;
+  if (task.isRunning()) {
+    tasks.set(stateId, entry);
+  }
+}
+
+function* watchGridLoadTasks(
+  ea: IJournalsExtraArgumentsStore,
+  gridLoadTasks: Map<string, TrackedTask>,
+  settingDataTasks: Map<string, TrackedTask>
+) {
+  const pattern = [...Object.keys(GRID_LOAD_WORKERS), ...CANCEL_GRID_LOAD_ACTIONS, resetState.toString()];
+
+  while (true) {
+    const action: { type: string; payload?: any } = yield take(pattern);
+
+    if (action.type === resetState.toString()) {
+      const stateId = isString(action.payload) ? action.payload : get(action, 'payload.stateId', '');
+      yield call(cancelTrackedTask, gridLoadTasks, stateId);
+      yield call(cancelTrackedTask, settingDataTasks, stateId);
+      continue;
+    }
+
+    if (CANCEL_GRID_LOAD_ACTIONS.includes(action.type)) {
+      const stateId = get(action, 'payload.stateId');
+
+      if (stateId !== undefined) {
+        const wasCancelled: boolean = yield call(cancelTrackedTask, gridLoadTasks, stateId);
+        yield call(cancelTrackedTask, settingDataTasks, stateId);
+        if (wasCancelled) {
+          const w = wrapArgs(stateId);
+          yield put(setLoading(w(false)));
+          yield put(setLoadingGrid(w(false)));
+          yield put(setSearching(w(false)));
+          yield call(clearLoadingFooterIfNeeded, stateId, w);
+        }
+      } else {
+        // Legacy unscoped cancel*(): cancels all active grid-load and settings tasks across every stateId.
+        for (const [id] of Array.from(gridLoadTasks.entries())) {
+          const wasCancelled: boolean = yield call(cancelTrackedTask, gridLoadTasks, id);
+          if (wasCancelled) {
+            const w = wrapArgs(id);
+            yield put(setLoading(w(false)));
+            yield put(setLoadingGrid(w(false)));
+            yield put(setSearching(w(false)));
+            yield call(clearLoadingFooterIfNeeded, id, w);
+          }
+        }
+        for (const [id] of Array.from(settingDataTasks.entries())) {
+          yield call(cancelTrackedTask, settingDataTasks, id);
+        }
+      }
+      continue;
+    }
+
+    const worker = GRID_LOAD_WORKERS[action.type];
+    if (worker) {
+      const stateId = get(action, 'payload.stateId', '');
+      const active = gridLoadTasks.get(stateId);
+
+      if (active?.task?.isRunning()) {
+        // Switching journals already fetches the new journal from scratch; ignore stale reload/paging/drill-down from the previous grid.
+        if (active.actionType === selectJournal.toString() && STALE_DURING_JOURNAL_SWITCH_ACTIONS.includes(action.type)) {
+          continue;
+        }
+        // Do not let Refresh abort initial journal loading before journalConfig is available
+        // or while applying a shared userConfigId (reloadGrid would reuse the previous grid's filters/page).
+        if (active.actionType === initJournal.toString() && action.type === reloadGrid.toString()) {
+          if (active.hasUserConfig) {
+            const payloadArgs = get(action, 'payload._args', get(action, 'payload', {}));
+            const hasSearchOverride = Boolean(payloadArgs && Object.prototype.hasOwnProperty.call(payloadArgs, 'search'));
+
+            if (hasSearchOverride) {
+              yield put(
+                getJournalsData(
+                  wrapArgs(stateId)({
+                    force: true,
+                    savePredicate: false,
+                    forcePagination: true,
+                    search: payloadArgs.search || ''
+                  })
+                )
+              );
+            }
+            continue;
+          }
+          const journalConfig: IJournalState['journalConfig'] = yield select(selectJournalConfig, stateId);
+          if (!journalConfig?.id) {
+            continue;
+          }
+        }
+        // Do not let infinite-scroll paging abort an active reloadGrid (would append new rows to stale data).
+        if (active.actionType === reloadGrid.toString() && action.type === getNextPage.toString()) {
+          continue;
+        }
+      }
+
+      if (SETTINGS_CANCELING_GRID_LOAD_ACTIONS.includes(action.type)) {
+        yield call(cancelTrackedTask, settingDataTasks, stateId);
+      }
+      yield* forkExclusiveByStateId(gridLoadTasks, stateId, ea, worker, action, true);
+    }
+  }
+}
+
+function* watchInitJournalSettingData(ea: IJournalsExtraArgumentsStore, settingDataTasks: Map<string, TrackedTask>) {
+  const pattern = [initJournalSettingData.toString(), applyJournalSetting.toString()];
+
+  while (true) {
+    const action: { type: string; payload?: any } = yield take(pattern);
+    const stateId = get(action, 'payload.stateId', '');
+
+    if (action.type === applyJournalSetting.toString()) {
+      yield call(cancelTrackedTask, settingDataTasks, stateId);
+      continue;
+    }
+
+    yield* forkExclusiveByStateId(settingDataTasks, stateId, ea, sagaInitJournalSettingData, action);
+  }
+}
+
 function* saga(ea: IJournalsExtraArgumentsStore) {
+  const gridLoadTasks = new Map<string, TrackedTask>();
+  const settingDataTasks = new Map<string, TrackedTask>();
+
+  yield fork(watchGridLoadTasks, ea, gridLoadTasks, settingDataTasks);
+  yield fork(watchInitJournalSettingData, ea, settingDataTasks);
+
   yield takeEvery(getDashletConfig.toString(), wrapSaga, { ...ea, saga: sagaGetDashletConfig });
   yield takeEvery(setDashletConfigByParams.toString(), wrapSaga, { ...ea, saga: sagaSetDashletConfigFromParams });
   yield takeEvery(getDashletEditorData.toString(), wrapSaga, { ...ea, saga: sagaGetDashletEditorData });
-  yield takeLatest(getJournalsData.toString(), wrapSaga, { ...ea, saga: sagaGetJournalsData });
+  yield takeEvery(getJournalsData.toString(), wrapSaga, { ...ea, saga: sagaGetJournalsData });
   yield takeEvery(saveDashlet.toString(), wrapSaga, { ...ea, saga: sagaSaveDashlet });
-  yield takeEvery(initJournal.toString(), wrapSaga, { ...ea, saga: sagaInitJournal });
-
-  yield takeEvery(reloadGrid.toString(), wrapSaga, { ...ea, saga: sagaReloadGrid });
 
   yield takeEvery(execRecordsAction.toString(), wrapSaga, { ...ea, saga: sagaExecRecordsAction });
   yield takeEvery(saveRecords.toString(), wrapSaga, { ...ea, saga: sagaSaveRecords });
@@ -2056,20 +2371,14 @@ function* saga(ea: IJournalsExtraArgumentsStore) {
   yield takeEvery(resetFiltering.toString(), wrapSaga, { ...ea, saga: sagaResetFiltering });
   yield takeEvery(execJournalAction.toString(), wrapSaga, { ...ea, saga: sagaExecJournalAction });
 
-  yield takeEvery(selectJournal.toString(), wrapSaga, { ...ea, saga: sagaSelectJournal });
-  yield takeEvery(selectPreset.toString(), wrapSaga, { ...ea, saga: sagaSelectPreset });
   yield takeEvery(openSelectedPreset.toString(), wrapSaga, { ...ea, saga: sagaOpenSelectedPreset });
 
-  yield takeEvery(initJournalSettingData.toString(), wrapSaga, { ...ea, saga: sagaInitJournalSettingData });
-
-  yield takeEvery(goToJournalsPage.toString(), wrapSaga, { ...ea, saga: sagaGoToJournalsPage });
   yield takeEvery(getJournalWidgetsConfig.toString(), wrapSaga, { ...ea, saga: sagaGetJournalWidgetsConfig });
   yield takeEvery(updateJournalWidgetsConfig.toString(), wrapSaga, { ...ea, saga: sagaUpdateJournalWidgetsConfig });
   yield takeEvery(runSearch.toString(), wrapSaga, { ...ea, saga: sagaSearch });
   yield takeEvery(checkConfig.toString(), wrapSaga, { ...ea, saga: sagaCheckConfig });
 
   yield takeEvery(toggleViewMode.toString(), wrapSaga, { ...ea, saga: sagaToggleViewMode });
-  yield takeEvery(getNextPage.toString(), wrapSaga, { ...ea, saga: sagaGetNextPage });
   yield takeEvery(fetchBreadcrumbs.toString(), wrapSaga, { ...ea, saga: sagaFetchBreadcrumbs });
   yield takeLatest(checkHierarchyEnabled.toString(), wrapSaga, { ...ea, saga: sagaCheckHierarchyEnabled });
 }
