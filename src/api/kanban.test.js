@@ -44,9 +44,9 @@ describe('KanbanApi board-cards integration', () => {
         // order is workspaceScope=PRIVATE on the backend -> read is scoped to the current workspace
         workspaces: ['']
       },
-      // cards hydrated inline in ONE request via the association; aliases backslash-escaped (safe special chars),
+      // cards hydrated inline in ONE request via the association; short aliases instead of the form keys,
       // id:?id keeps every record's ref
-      { columnId: 'columnId', totalCount: 'totalCount?num', cards: 'cards[]{name:.disp,cardId:.id,id:?id}' }
+      { columnId: 'columnId', totalCount: 'totalCount?num', cards: 'cards[]{a0:.disp,a1:.id,id:?id}' }
     );
   });
 
@@ -58,11 +58,11 @@ describe('KanbanApi board-cards integration', () => {
           columnId: 'OPEN',
           totalCount: 3,
           cards: [
-            { id: 'src@c1', name: 'one' },
-            { id: 'src@c2', name: 'two' }
+            { id: 'src@c1', a0: 'one' },
+            { id: 'src@c2', a0: 'two' }
           ]
         },
-        { columnId: 'DONE', totalCount: 1, cards: [{ id: 'src@c3', name: 'three' }] }
+        { columnId: 'DONE', totalCount: 1, cards: [{ id: 'src@c3', a0: 'three' }] }
       ]
     });
 
@@ -97,15 +97,31 @@ describe('KanbanApi board-cards integration', () => {
     expect(query.mock.calls[0][1].cards).toContain('id:?id');
   });
 
-  it('getBoardCards backslash-escapes aliases so special chars (e.g. ":") do not break the inner schema', async () => {
+  it.each(['docs:documents', 'edge__docs:documents', 'a,b', 'a\\b', 'items[]', 'a0'])(
+    'getBoardCards never sends the key %s to the server and restores it in the records (COREDEV-723)',
+    async key => {
+      const { query } = jest.requireMock('@citeck/records-core')._mocks;
+      query.mockResolvedValueOnce({
+        records: [{ columnId: 'OPEN', totalCount: 1, cards: [{ id: 'src@c1', a0: 'one', a1: ['doc'] }] }]
+      });
+
+      const [column] = await api.getBoardCards({
+        boardRef: 'uiserv/rboard@b1',
+        attributes: { name: '.disp', [key]: '.atts(n:"x"){disp}' }
+      });
+
+      expect(query.mock.calls[0][1].cards).toBe('cards[]{a0:.disp,a1:.atts(n:"x"){disp},id:?id}');
+      expect(column.records).toEqual([{ id: 'src@c1', name: 'one', [key]: ['doc'] }]);
+    }
+  );
+
+  it('getBoardCards keeps the record ref when the form has a field with the key "id"', async () => {
     const { query } = jest.requireMock('@citeck/records-core')._mocks;
-    query.mockResolvedValueOnce({ records: [] });
+    query.mockResolvedValueOnce({ records: [{ columnId: 'OPEN', totalCount: 1, cards: [{ id: 'src@c1', a0: 'form value' }] }] });
 
-    await api.getBoardCards({ boardRef: 'uiserv/rboard@b1', attributes: { 'a:b': '.disp' } });
+    const [column] = await api.getBoardCards({ boardRef: 'uiserv/rboard@b1', attributes: { id: '.disp' } });
 
-    // backslash-escaping matches AttSchemaWriterV2 / removeEscaping; the V2 reader (tried first) round-trips it,
-    // whereas quoting would NOT (V2 never calls removeQuotes), leaving literal quotes in the resolved alias.
-    expect(query.mock.calls[0][1].cards).toBe('cards[]{a\\:b:.disp,id:?id}');
+    expect(column.records).toEqual([{ id: 'src@c1' }]);
   });
 
   it('moveCard mutates boards-service with move-card action and grouping', () => {
@@ -131,7 +147,12 @@ describe('KanbanApi board-cards integration', () => {
     const predicate = { t: 'eq', att: '_status', val: 'open' };
     query.mockResolvedValueOnce({ records: [{ id: 'high', label: 'High' }], totalCount: 1 });
 
-    const records = await api.getDistinctValues({ sourceId: 'src', attribute: 'priority', predicates: [predicate, null], workspaces: ['w'] });
+    const records = await api.getDistinctValues({
+      sourceId: 'src',
+      attribute: 'priority',
+      predicates: [predicate, null],
+      workspaces: ['w']
+    });
 
     expect(Records.query).toHaveBeenCalledWith(
       {

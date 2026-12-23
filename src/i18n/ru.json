@@ -578,6 +578,7 @@
   "kanban.error.form-not-found": "Форма карточки не найдена",
   "kanban.error.card-not-moved": "Карточка не перемещена",
   "kanban.error.get-column-data": "Не удалось получить карточки для столбца",
+  "kanban.error.get-data": "Не удалось загрузить карточки доски",
   "kanban.grouping.label": "Группировка",
   "kanban.grouping.none": "Нет",
   "kanban.swimlane.unassigned": "Не назначено",
