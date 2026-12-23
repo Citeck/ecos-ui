@@ -564,10 +564,7 @@ class Dashboard extends Component {
       const { recordRef } = this.getPathInfo();
 
       if (widget) {
-        widget.props = {
-          ...widget.props,
-          ...props
-        };
+        widget.props = DashboardService.mergeWidgetProps(widget.props, props);
       }
 
       this.saveDashboardConfig({ config: originalConfig, recordRef, callback });
@@ -581,7 +578,7 @@ class Dashboard extends Component {
       const index = column.widgets.findIndex(widget => widget.id === id);
 
       if (index !== -1) {
-        column.widgets[index].props = { ...column.widgets[index].props, ...props };
+        column.widgets[index].props = DashboardService.mergeWidgetProps(column.widgets[index].props, props);
         return false;
       }
 

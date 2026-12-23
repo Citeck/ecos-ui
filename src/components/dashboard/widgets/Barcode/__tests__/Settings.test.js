@@ -18,6 +18,8 @@ jest.mock('@/components/common/form', () => ({
 const field = key => screen.getByLabelText(t(`barcode-widget.print.field.${key}`));
 const done = () => screen.getByRole('button', { name: t('btn.done.label') });
 
+const CONDITION = { t: 'contains', att: 'name', val: 'a' };
+
 describe('modern Barcode Settings', () => {
   it('shows only effective A4 controls, keeps conditions, saves a separate numeric schema', () => {
     const onSave = jest.fn();
@@ -26,6 +28,15 @@ describe('modern Barcode Settings', () => {
         isLegacy={false}
         settings={{ scale: 500, right: 200 }}
         onSave={onSave}
+        displayCondition={{
+          btnGenerateNew: {
+            t: 'or',
+            val: [
+              { t: 'or', val: [CONDITION] },
+              { t: 'or', val: [] }
+            ]
+          }
+        }}
         modelAttributes={[{ id: 'name', name: 'Name', type: 'text' }]}
       />
     );
@@ -41,9 +52,32 @@ describe('modern Barcode Settings', () => {
     fireEvent.click(done());
     expect(onSave).toHaveBeenCalledWith(
       { ...defaultPrintSettings, scalePercent: 1.5, offsetLeftMm: 0, offsetTopMm: 1.5 },
-      expect.objectContaining({ btnGenerateNew: expect.anything() })
+      // an empty group would make the whole condition true
+      { btnGenerateNew: { t: 'or', val: [{ t: 'or', val: [CONDITION] }] } }
     );
   });
+
+  it.each([true, false])(
+    'does not touch a condition the editor cannot show when only the print settings are saved (legacy: %s)',
+    isLegacy => {
+      const onSave = jest.fn();
+      const btnGenerateNew = { t: 'in', att: 'name', val: [1, 2] };
+      render(
+        <Settings
+          isLegacy={isLegacy}
+          onSave={onSave}
+          displayCondition={{ btnGenerateNew }}
+          modelAttributes={[{ id: 'name', name: 'Name', type: 'text' }]}
+        />
+      );
+
+      expect(screen.queryByTestId('conditions')).not.toBeInTheDocument();
+      expect(screen.getByText(t('widget-settings.dc-not-editable'))).toBeInTheDocument();
+      fireEvent.click(done());
+
+      expect(onSave.mock.calls[0][1]).toEqual({ btnGenerateNew });
+    }
+  );
 
   it('preserves dashboard raster dimensions when saving a manually adjusted scale', () => {
     const onSave = jest.fn();

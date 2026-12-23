@@ -10,7 +10,7 @@ const FORM = 'uiserv/form@works';
 const TYPE = 'emodel/type@ept-issue';
 
 describe('settings of a `properties` widget in the dialog of its container', () => {
-  const setup = (widget = {}, typeRef = TYPE) => {
+  const setup = (widget = {}, typeRef = TYPE, modelAttributes) => {
     const edit = jest.fn();
     const hide = jest.fn();
     let body;
@@ -22,6 +22,7 @@ describe('settings of a `properties` widget in the dialog of its container', () 
     openWidgetSettings({
       widget: { name: 'properties', id: 'properties', label: 'label', ...widget },
       executors: { edit },
+      modelAttributes,
       typeRef
     });
     render(body);
@@ -78,5 +79,52 @@ describe('settings of a `properties` widget in the dialog of its container', () 
     expect(screen.queryByText('properties-widget.settings.displayed-properties')).toBeNull();
     expect(PropertiesApi.getFormListByType).not.toHaveBeenCalled();
     expect(edit.mock.calls[0][0].props.config).not.toHaveProperty('formId');
+  });
+
+  describe('display condition', () => {
+    const ATTRIBUTES = [{ id: 'summary', name: 'Summary', type: 'TEXT' }];
+    const PREDICATE = { t: 'contains', att: 'summary', val: 'text' };
+    const CONDITION = { t: 'or', val: [{ t: 'or', val: [PREDICATE] }] };
+    const withCondition = widgetDisplayCondition => ({ props: { config: { widgetDisplayCondition } } });
+
+    it.each([
+      ['made in the editor', CONDITION],
+      ['a single predicate', PREDICATE],
+      ['a list', [PREDICATE]],
+      ['a string', JSON.stringify(PREDICATE)]
+    ])('shows the stored condition: %s', async (_name, condition) => {
+      const { edit, apply } = setup(withCondition(condition), TYPE, ATTRIBUTES);
+
+      expect(await screen.findByDisplayValue('text')).toBeTruthy();
+      apply();
+
+      expect(edit.mock.calls[0][0].props.config.widgetDisplayCondition).toEqual(condition);
+    });
+
+    it('stores an edited condition', async () => {
+      const { edit, apply } = setup(withCondition(CONDITION), TYPE, ATTRIBUTES);
+      const input = await screen.findByDisplayValue('text');
+
+      fireEvent.change(input, { target: { value: 'other' } });
+      fireEvent.blur(input);
+      apply();
+
+      expect(JSON.stringify(edit.mock.calls[0][0].props.config.widgetDisplayCondition)).toContain('"val":"other"');
+    });
+
+    it('offers to add a rule when there is no condition, and stores none', async () => {
+      const { edit, apply } = setup({}, TYPE, ATTRIBUTES);
+
+      expect(await screen.findByText('widget-settings.dc-no-rules')).toBeTruthy();
+      apply();
+
+      expect(edit.mock.calls[0][0].props.config).not.toHaveProperty('widgetDisplayCondition');
+    });
+
+    it('says so when the type has no attributes', async () => {
+      setup({}, TYPE, []);
+
+      expect(await screen.findByText('widget-settings.dc-no-attributes')).toBeTruthy();
+    });
   });
 });

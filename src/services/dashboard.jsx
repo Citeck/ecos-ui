@@ -25,6 +25,21 @@ const Labels = {
 };
 
 export default class DashboardService {
+  /**
+   * Props of a widget after its own settings (the gear) are saved. Such widgets send only the settings they know about,
+   * and the display condition is set elsewhere, in the settings of the dashboard, so it has to survive.
+   */
+  static mergeWidgetProps(props, changes = {}) {
+    const merged = { ...props, ...changes };
+    const widgetDisplayCondition = get(props, 'config.widgetDisplayCondition');
+
+    if (widgetDisplayCondition && changes.config) {
+      merged.config = { widgetDisplayCondition, ...changes.config };
+    }
+
+    return merged;
+  }
+
   static SaveWays = {
     CREATE: 'CREATE',
     UPDATE: 'UPDATE',

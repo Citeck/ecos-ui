@@ -1,4 +1,5 @@
 import { act, render, screen } from '@testing-library/react';
+import mapValues from 'lodash/mapValues';
 import React from 'react';
 import { Provider } from 'react-redux';
 import { createStore } from 'redux';
@@ -8,8 +9,14 @@ import JournalsPreviewWidgets, { isSameWidgetsComposition } from '../JournalsPre
 import { updateJournalWidgetsConfig } from '@/actions/journals';
 
 const mockMounted = jest.fn();
+const mockCheckConditions = jest.fn();
 const mockProps = {};
 
+jest.mock('@/api/dashboard', () => ({
+  DashboardApi: class {
+    getDisplayElementsByCondition = (...args) => mockCheckConditions(...args);
+  }
+}));
 jest.mock('@/components/dashboard/widgets/Components', () => {
   const React = require('react');
 
@@ -45,7 +52,7 @@ jest.mock('@/components/dashboard/widgets/Components', () => {
 });
 jest.mock('@/components/journals/Journals/constants', () => ({ DEFAULT_TABLE_WIDGETS: ['doc-preview'] }));
 jest.mock('@/components/common', () => ({ Loader: () => null }));
-jest.mock('@/components/common/btns', () => ({ Btn: () => null }));
+jest.mock('@/components/common/btns', () => ({ Btn: () => <button>settings</button> }));
 jest.mock('@/services/WidgetService', () => ({ __esModule: true, default: {} }));
 jest.mock('@/services/pageTabs/PageTabList', () => ({ __esModule: true, default: { activeTabId: 'tab' } }));
 
@@ -224,6 +231,166 @@ describe('JournalsPreviewWidgets', () => {
       setup([PROPERTIES, WORKS], 'emodel/ept-issue@1', false);
 
       expect(mockProps.properties).toMatchObject({ isSettingsHidden: true, onSave: undefined });
+    });
+  });
+
+  describe('display condition', () => {
+    const RECORD = 'emodel/ept-issue@1';
+    const OTHER_RECORD = 'emodel/ept-issue@2';
+    const condition = val => ({ t: 'or', val: [{ t: 'or', val: [{ t: 'eq', att: 'summary', val }] }] });
+    const withCondition = (widget, val) => ({
+      ...widget,
+      props: { ...widget.props, config: { ...widget.props?.config, widgetDisplayCondition: condition(val) } }
+    });
+    const TREE = { name: 'hierarchical-tree', id: 'tree', dndId: 'dnd-4' };
+    const isHiddenTextShown = () => !!document.querySelector('.ecos-journals-preview__empty-record');
+
+    const ids = () => rendered().map(([id]) => id);
+
+    /** Answers by hand: `answer(record, values)` - the conditions with these values are met. */
+    const deferChecks = () => {
+      const pending = [];
+      mockCheckConditions.mockImplementation(
+        (conditions, { recordRef }) => new Promise(resolve => pending.push({ conditions, recordRef, resolve }))
+      );
+
+      return (record, values) =>
+        act(async () => {
+          const index = pending.findIndex(({ recordRef }) => recordRef === record);
+          const [{ conditions, resolve }] = pending.splice(index, 1);
+          resolve(Object.fromEntries(Object.keys(conditions).map(key => [key, values.some(value => key.includes(`"${value}"`))])));
+        });
+    };
+
+    beforeEach(() => mockCheckConditions.mockReset());
+
+    it('asks nothing when no widget has a condition', () => {
+      setup([PROPERTIES, COMMENTS]);
+
+      expect(ids()).toEqual(['properties', 'comments']);
+      expect(mockCheckConditions).not.toHaveBeenCalled();
+    });
+
+    it('shows a widget with a condition only once the condition is met', async () => {
+      const answer = deferChecks();
+      setup([PROPERTIES, withCondition(WORKS, 'a'), withCondition(COMMENTS, 'b')]);
+      expect(ids()).toEqual(['properties']);
+
+      await answer(RECORD, ['a']);
+
+      expect(ids()).toEqual(['properties', 'works-organization']);
+    });
+
+    it('checks the conditions again for the newly selected record', async () => {
+      const answer = deferChecks();
+      const { setRecord } = setup([PROPERTIES, withCondition(COMMENTS, 'a')]);
+      await answer(RECORD, ['a']);
+      expect(ids()).toEqual(['properties', 'comments']);
+
+      setRecord(OTHER_RECORD);
+      expect(ids()).toEqual(['properties']);
+      await answer(OTHER_RECORD, []);
+
+      expect(ids()).toEqual(['properties']);
+    });
+
+    it('ignores a late answer for the previous record', async () => {
+      const answer = deferChecks();
+      const { setRecord } = setup([withCondition(COMMENTS, 'a')]);
+      setRecord(OTHER_RECORD);
+      await answer(OTHER_RECORD, []);
+
+      await answer(RECORD, ['a']);
+
+      expect(ids()).toEqual([]);
+    });
+
+    it('ignores a late answer for the same record selected again', async () => {
+      const pending = [];
+      mockCheckConditions.mockImplementation(
+        conditions => new Promise(resolve => pending.push(met => resolve(mapValues(conditions, () => met))))
+      );
+      const { setRecord } = setup([withCondition(COMMENTS, 'a')]);
+      setRecord(OTHER_RECORD);
+      setRecord(RECORD);
+
+      await act(async () => pending[2](false));
+      await act(async () => pending[0](true));
+
+      expect(ids()).toEqual([]);
+    });
+
+    it('does not show the old result for a record selected again', async () => {
+      const answer = deferChecks();
+      const { setRecord } = setup([withCondition(COMMENTS, 'a')]);
+      await answer(RECORD, ['a']);
+      setRecord(OTHER_RECORD);
+
+      setRecord(RECORD);
+      expect(ids()).toEqual([]);
+      await answer(RECORD, ['a']);
+
+      expect(ids()).toEqual(['comments']);
+    });
+
+    it('checks a condition changed in the settings and leaves the others mounted', async () => {
+      const answer = deferChecks();
+      const { setWidgets } = setup([withCondition(PROPERTIES, 'a'), COMMENTS]);
+      await answer(RECORD, ['a']);
+      mockMounted.mockClear();
+
+      setWidgets([withCondition(PROPERTIES, 'a'), withCondition(COMMENTS, 'b')]);
+      expect(ids()).toEqual(['properties']);
+      await answer(RECORD, ['a', 'b']);
+
+      expect(ids()).toEqual(['properties', 'comments']);
+      expect(mockMounted.mock.calls).toEqual([['comments']]);
+    });
+
+    it('saves the right widget and keeps the hidden one before it', async () => {
+      const answer = deferChecks();
+      const hidden = withCondition(PROPERTIES, 'a');
+      const { saved } = setup([hidden, WORKS]);
+      await answer(RECORD, []);
+      expect(ids()).toEqual(['works-organization']);
+
+      mockProps['works-organization'].onSave('works-organization', { config: { formId: 'new' } });
+
+      expect(saved()).toEqual([{ widgets: [[hidden, { ...WORKS, props: { config: { formId: 'new' } } }]] }]);
+    });
+
+    it('does not take a panel hidden by conditions for an unconfigured one', async () => {
+      const answer = deferChecks();
+      setup([withCondition(PROPERTIES, 'a')]);
+      expect(screen.queryByText('settings')).toBeNull();
+      expect(isHiddenTextShown()).toBe(false);
+
+      await answer(RECORD, []);
+
+      expect(isHiddenTextShown()).toBe(true);
+      expect(screen.queryByText('settings')).toBeNull();
+    });
+
+    it('still offers the settings when the panel has no widgets', () => {
+      setup([]);
+
+      expect(screen.getByText('settings')).toBeTruthy();
+      expect(isHiddenTextShown()).toBe(false);
+    });
+
+    it('does not remount a static widget while its condition is checked for another record', async () => {
+      const answer = deferChecks();
+      const { setRecord } = setup([withCondition(TREE, 'a')], null);
+      expect(ids()).toEqual(['tree']);
+
+      setRecord(RECORD);
+      await answer(RECORD, ['a']);
+      setRecord(OTHER_RECORD);
+      expect(ids()).toEqual(['tree']);
+      expect(mockMounted).toHaveBeenCalledTimes(1);
+      await answer(OTHER_RECORD, []);
+
+      expect(ids()).toEqual([]);
     });
   });
 

@@ -16,6 +16,7 @@ import LeftPositionWidgetsIcon from './icons/LeftPositionWidgetsIcon';
 import RightPositionWidgetsIcon from './icons/RightPositionWidgetsIcon';
 
 import { getJournalWidgetsConfig } from '@/actions/journals';
+import { DashboardApi } from '@/api/dashboard';
 import { JournalsApi } from '@/api/journals';
 import SetWidgets from '@/components/dashboard/DashboardSettings/parts/SetWidgets';
 import { DndUtils } from '@/components/common/DragAndDrop';
@@ -47,6 +48,8 @@ interface WidgetSettingsState {
   selectedWidgets: WidgetsConfigType['widgets'];
   isLeftPositionWidgets: boolean;
   isLoading: boolean;
+  modelAttributes: Array<{ id: string; name: string; type: string }>;
+  isLoadingAttributes: boolean;
 }
 
 const Labels = {
@@ -102,8 +105,38 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
           )
         ];
 
-    this.state = { journalId, selectedWidgets, isLeftPositionWidgets: isLeftPositionWidgets || false, isLoading: false } as S;
+    this.state = {
+      journalId,
+      selectedWidgets,
+      isLeftPositionWidgets: isLeftPositionWidgets || false,
+      isLoading: false,
+      modelAttributes: [],
+      isLoadingAttributes: true
+    } as unknown as S;
   }
+
+  componentDidMount() {
+    this.loadModelAttributes();
+  }
+
+  componentDidUpdate(prevProps: P) {
+    if (prevProps.typeRef !== this.props.typeRef) {
+      this.loadModelAttributes();
+    }
+  }
+
+  /** The display condition of a widget is built from the attributes of the journal's type. */
+  loadModelAttributes = async () => {
+    const { typeRef } = this.props;
+
+    this.setState({ isLoadingAttributes: true });
+
+    const modelAttributes = await new DashboardApi().getModelAttributes(typeRef);
+
+    if (typeRef === this.props.typeRef) {
+      this.setState({ modelAttributes: modelAttributes || [], isLoadingAttributes: false });
+    }
+  };
 
   get availableWidgets() {
     const { selectedWidgets } = this.state;
@@ -162,9 +195,9 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
   };
 
   renderLoader() {
-    const { isLoading } = this.state;
+    const { isLoading, isLoadingAttributes } = this.state;
 
-    if (isLoading) {
+    if (isLoading || isLoadingAttributes) {
       return <Loader height={100} width={100} className="ecos-dashboard-settings__loader-wrapper" blur />;
     }
 
@@ -211,6 +244,7 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
           columns={this.selectedLayout?.columns || []}
           setData={setData}
           typeRef={this.props.typeRef}
+          modelAttributes={this.state.modelAttributes}
           positionAdjustment={this.getPositionOffset}
           isMobile
         />
@@ -271,7 +305,8 @@ class WidgetSettings<P extends WidgetSettingsProps, S extends WidgetSettingsStat
       <Container className="ecos-dashboard-settings ecos-dashboard-settings_modal ecos-journals-preview__modal">
         {this.renderLoader()}
         {this.renderViews()}
-        {this.renderWidgetsBlock()}
+        {/* The items of the list do not rerender when the attributes arrive, so the list waits for them. */}
+        {!this.state.isLoadingAttributes && this.renderWidgetsBlock()}
         {this.renderButtons()}
       </Container>
     );

@@ -2,6 +2,7 @@ import { ADMIN_WORKSPACE_ID, EmodelTypes, SourcesId } from '@citeck/constants';
 import { DashboardTypes } from '@citeck/constants/dashboard';
 import { TITLE } from '@citeck/constants/pageTabs';
 import Records from '@citeck/records-core';
+import { PREDICATE_AND } from '@citeck/records-core/predicates/predicates';
 import get from 'lodash/get';
 import isEmpty from 'lodash/isEmpty';
 import isFunction from 'lodash/isFunction';
@@ -22,6 +23,8 @@ const defaultAttr = {
   user: 'authority',
   type: 'typeRef.inhDashboardType?str!appliedToRef._type.inhDashboardType?str',
   key: 'typeRef?id',
+  // A dashboard of a single record has no type of its own.
+  modelTypeRef: 'typeRef?id!appliedToRef._type?id',
   appliedToRef: 'appliedToRef?str'
 };
 
@@ -403,8 +406,24 @@ export class DashboardApi {
     return target;
   };
 
-  getModelAttributes = ref => {
-    return Records.get(parseJournalId(ref))
+  getModelAttributes = async typeRef => {
+    if (!typeRef) {
+      return [];
+    }
+
+    return Records.get(parseTypeId(typeRef))
+      .load(
+        'resolvedModel.attributes[]{id,name,type,multiple:multiple?bool,options:config.values[]{value,label:label?json},' +
+          'journalId:config.typeRef._as.ref.journalRef?localId}'
+      )
+      .catch(e => {
+        console.error(e);
+        return [];
+      });
+  };
+
+  getJournalModelAttributes = journalId => {
+    return Records.get(parseJournalId(journalId))
       .load('typeRef.model.attributes[]{id,name,type}')
       .catch(e => {
         console.error(e);
@@ -418,7 +437,7 @@ export class DashboardApi {
       return;
     }
 
-    const modelAttributes = await this.getModelAttributes(journalId);
+    const modelAttributes = await this.getJournalModelAttributes(journalId);
 
     const assocAttributes = modelAttributes.filter(att => ASSOC_TYPES.includes(att.type));
     const attrsMap = new Map();
@@ -446,24 +465,33 @@ export class DashboardApi {
       return Promise.resolve(true);
     }
 
-    const jsonCondition = isString(condition) ? JSON.parse(condition) : condition;
+    let jsonCondition = condition;
+
+    if (isString(condition)) {
+      try {
+        jsonCondition = JSON.parse(condition);
+      } catch (e) {
+        console.error(e);
+        return Promise.resolve(false);
+      }
+    }
+
     const query = {
       record: getRefWithAlfrescoPrefix(record)
     };
 
     if (Array.isArray(jsonCondition)) {
-      query.predicates = jsonCondition;
+      // The answers to a list of predicates come as a list too, and a scalar attribute reads only the first of them.
+      query.predicate = { t: PREDICATE_AND, val: jsonCondition };
     } else if (typeof jsonCondition === 'object') {
       query.predicate = jsonCondition;
     } else {
       return Promise.resolve(false);
     }
 
-    return Records.queryOne({ sourceId: SourcesId.PREDICATE, query }, 'result?bool')
-      .then(response => (Array.isArray(response) ? response.every(flag => !!flag) : response))
-      .catch(e => {
-        console.error(e);
-        return false;
-      });
+    return Records.queryOne({ sourceId: SourcesId.PREDICATE, query }, 'result?bool').catch(e => {
+      console.error(e);
+      return false;
+    });
   };
 }
