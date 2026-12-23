@@ -85,6 +85,7 @@ const AgentPlanMessage = ({
         frozen={actionsFrozen}
         stale={actionsStale}
         resolvedFileTempRefs={messageData.resolvedFileTempRefs}
+        fileNames={messageData.fileNames}
       />
 
       {hint && isGateLive && !messageData.actions?.length && <div className="ai-assistant-chat__agent-hint">{hint}</div>}

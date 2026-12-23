@@ -21,11 +21,15 @@ const AGENT_STATUS_LABELS = {
 };
 
 /**
- * Chat header component with minimize, close and export buttons
+ * Chat header component with export, minimize, full-screen and close buttons.
+ * The full-screen button is rendered only when `onToggleMaximize` is given (the chat leaves it out
+ * on mobile, where the panel already fills the screen) and never while minimized.
  */
 const ChatHeader = ({
   isMinimized,
   onMinimize,
+  isMaximized = false,
+  onToggleMaximize,
   onClose,
   title = 'Citeck AI',
   agentStatus = null,
@@ -43,6 +47,7 @@ const ChatHeader = ({
   // browser tooltip on top of the styled one.
   const exportLabel = t('ai-assistant.export.button-title');
   const minimizeLabel = isMinimized ? t('ai-assistant.header.expand') : t('ai-assistant.header.minimize');
+  const maximizeLabel = isMaximized ? t('ai-assistant.header.restore-size') : t('ai-assistant.header.maximize');
   const closeLabel = t('ai-assistant.header.close');
 
   const handleClickOutside = useCallback(event => {
@@ -113,6 +118,18 @@ const ChatHeader = ({
         <button className="ai-assistant-chat__minimize" onClick={onMinimize} aria-label={minimizeLabel} data-tooltip={minimizeLabel}>
           <Icon className={classNames('ai-assistant-chat__icon', 'fa', isMinimized ? 'fa-window-restore' : 'fa-window-minimize')} />
         </button>
+        {onToggleMaximize && !isMinimized && (
+          // `fa-expand`/`fa-compress`, not `fa-window-maximize`/`fa-window-restore`: the minimize
+          // button already shows `fa-window-restore` for «Развернуть» out of the minimized bar.
+          <button
+            className="ai-assistant-chat__minimize ai-assistant-chat__maximize"
+            onClick={onToggleMaximize}
+            aria-label={maximizeLabel}
+            data-tooltip={maximizeLabel}
+          >
+            <Icon className={classNames('ai-assistant-chat__icon', 'fa', isMaximized ? 'fa-compress' : 'fa-expand')} />
+          </button>
+        )}
         <button className="ai-assistant-chat__close" onClick={onClose} aria-label={closeLabel} data-tooltip={closeLabel}>
           <Icon className="ai-assistant-chat__icon fa fa-times" />
         </button>

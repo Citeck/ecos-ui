@@ -174,18 +174,22 @@
     }
 
     &--active {
+      // The stage being worked on is readable in full; the others give up the room.
+      flex-shrink: 0;
+      min-width: min-content;
+
       .ai-assistant-chat__stage-timeline-marker {
-        background-color: var(--primary-color, #2196F3);
+        background-color: var(--primary-color, #2196f3);
         box-shadow: 0 0 0 2px rgba(33, 150, 243, 0.2);
       }
 
       .ai-assistant-chat__stage-timeline-label {
-        color: var(--primary-color, #2196F3);
+        color: var(--primary-color, #2196f3);
         font-weight: 600;
       }
 
       .ai-assistant-chat__stage-timeline-connector {
-        background: linear-gradient(to right, var(--success-color, #28a745) 0%, var(--primary-color, #2196F3) 100%);
+        background: linear-gradient(to right, var(--success-color, #28a745) 0%, var(--primary-color, #2196f3) 100%);
       }
     }
 
@@ -234,8 +238,11 @@
     text-align: center;
     line-height: 1.1;
     color: var(--text-color-secondary, #6c757d);
-    max-width: 80px;
-    word-wrap: break-word;
+    // Never wider than its own stage: nine stages leave ~50px each, less than the longest words.
+    max-width: 100%;
+    padding: 0 2px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   &__stage-timeline-connector {

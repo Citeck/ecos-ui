@@ -244,7 +244,8 @@ class Kanban extends React.Component {
       !this.props.isRefreshing &&
       !this.state.isDragging &&
       this.state.isInView &&
-      !this.isNoMore()
+      !this.isNoMore() &&
+      !(this.isLoadFailed() && get(prevState, 'isInView'))
     ) {
       const defaultColumns = Array.isArray(columns) ? columns.filter(item => item && item.id) : [];
       const colsFromSettings = get(kanbanSettings, 'columns');
@@ -285,6 +286,19 @@ class Kanban extends React.Component {
   isNoMore = () => {
     const { totalCount, dataCards } = this.props;
     return totalCount === 0 || totalCount === dataCards.reduce((count = 0, card) => card.records.length + count, 0);
+  };
+
+  /**
+   * Every column that still has cards to load failed on the last request. While the bottom marker stays
+   * in view the automatic page request must stop: each failure commits an update, which would request the
+   * page again in an endless loop. Scrolling away and back to the bottom, or «Refresh», retries.
+   */
+  isLoadFailed = () => {
+    const { dataCards = [] } = this.props;
+
+    return (
+      dataCards.some(card => card.error) && !dataCards.some(card => !card.error && get(card, 'records.length', 0) < (card.totalCount || 0))
+    );
   };
 
   /** Put back the position the browser dropped while the board was hidden. */

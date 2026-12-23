@@ -108,3 +108,44 @@ describe('useWindowManagement', () => {
     expect(result.current.isVisible).toBe(false);
   });
 });
+
+// COREDEV-847: Escape closes only the window in front.
+describe('useWindowManagement Escape', () => {
+  beforeEach(() => {
+    aiAssistantService.isOpen = true;
+    aiAssistantService.isMinimized = false;
+    aiAssistantService.listeners = [];
+  });
+
+  const pressEscape = () => act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+
+  it('closes the open panel', () => {
+    const { result } = renderHook(() => useWindowManagement());
+    pressEscape();
+    expect(result.current.isOpen).toBe(false);
+  });
+
+  it('closes the panel when no stacking ref is given or it is in front', () => {
+    const behindModalRef = { current: false };
+    const { result } = renderHook(() => useWindowManagement({ behindModalRef }));
+    pressEscape();
+    expect(result.current.isOpen).toBe(false);
+  });
+
+  it('leaves Escape to the page modal in front of the panel', () => {
+    const behindModalRef = { current: true };
+    const { result } = renderHook(() => useWindowManagement({ behindModalRef }));
+    pressEscape();
+    expect(result.current.isOpen).toBe(true);
+  });
+
+  it('reads the ref at the moment of the key press, not when the handler was created', () => {
+    const behindModalRef = { current: true };
+    const { result } = renderHook(() => useWindowManagement({ behindModalRef }));
+
+    behindModalRef.current = false;
+    pressEscape();
+
+    expect(result.current.isOpen).toBe(false);
+  });
+});

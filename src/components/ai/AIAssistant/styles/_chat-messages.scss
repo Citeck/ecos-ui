@@ -115,12 +115,12 @@
     }
 
     &--email {
-      border-left: 3px solid #4CAF50;
+      border-left: 3px solid #4caf50;
       background-color: rgba(76, 175, 80, 0.1);
     }
 
     &--text-diff {
-      border-left: 3px solid #2196F3;
+      border-left: 3px solid #2196f3;
       background-color: rgba(33, 150, 243, 0.1);
     }
 
@@ -170,7 +170,7 @@
       display: list-item !important;
       list-style: none !important;
 
-      input[type="checkbox"] {
+      input[type='checkbox'] {
         position: absolute;
         left: 0;
         top: 0.15em;
@@ -191,7 +191,11 @@
       display: block;
       max-width: 100%;
 
-      th, td {
+      // `break-word` of the message lets a column shrink to one letter, so a wide table was squeezed
+      // into the panel instead of scrolling: cells keep their words whole.
+      th,
+      td {
+        word-break: normal;
         padding: 6px 13px;
         border: 1px solid var(--border-color, #dfe2e5);
       }
@@ -226,6 +230,36 @@
     gap: $spacing-xs;
   }
 
+  &__message-action-groups {
+    margin-top: $spacing-sm;
+    display: flex;
+    flex-direction: column;
+    gap: $spacing-sm;
+  }
+
+  &__message-action-group {
+    padding-top: $spacing-sm;
+    border-top: 1px solid var(--border-color, #dfe2e5);
+  }
+
+  &__message-action-file {
+    font-size: $font-size-sm;
+    font-weight: 500;
+    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &__image {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0;
+    border: none;
+    background: none;
+    cursor: zoom-in;
+  }
+
   &__cancel-action {
     margin-top: $spacing-sm;
     display: flex;
@@ -234,6 +268,8 @@
 
   &__action-button {
     @include button-primary;
+    // The message breaks words anywhere; a button squeezed by its neighbour must not.
+    word-break: normal;
     padding: 5px 10px;
     gap: $spacing-xs;
 
@@ -242,10 +278,10 @@
     }
 
     &--copy {
-      background-color: #2196F3;
+      background-color: #2196f3;
 
       &:hover:not(:disabled) {
-        background-color: #1976D2;
+        background-color: #1976d2;
       }
     }
 
@@ -394,7 +430,7 @@
     line-height: 1.45;
 
     &::before {
-      content: "•";
+      content: '•';
       position: absolute;
       left: $spacing-sm;
       color: var(--primary-color);
@@ -416,6 +452,19 @@
     border-left: 3px solid var(--primary-color);
   }
 
+  // A restored conversation whose messages the list cannot show (COREDEV-843). A sibling of the
+  // scrolling list, above it, so it must not give up its height to the list
+  &__restored-notice {
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--text-secondary, #666);
+    margin: $spacing-sm $spacing-md 0;
+    padding: $spacing-sm $spacing-md;
+    background-color: var(--warning-bg-light, #fff3cd);
+    border-radius: $border-radius-sm;
+    border-left: 3px solid var(--warning-color, #ffc107);
+  }
+
   &__tip {
     font-size: 11px;
     color: var(--text-secondary, #666);
@@ -431,6 +480,33 @@
       border-radius: 3px;
       font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
       font-size: 11px;
+    }
+  }
+}
+
+// The full-size view of a picture from the chat. The viewer itself sits at z-index 10000, under the
+// chat panel, so this layer lifts it above.
+.ai-assistant-image-preview {
+  position: relative;
+  z-index: $chat-z-index + 10000;
+
+  &__download {
+    position: fixed;
+    top: 16px;
+    right: 64px;
+    z-index: 10001;
+    height: 36px;
+    padding: 0 $spacing-lg;
+    border-radius: 18px;
+    display: flex;
+    align-items: center;
+    color: white;
+    background: rgba(255, 255, 255, 0.15);
+
+    &:hover {
+      color: white;
+      background: rgba(255, 255, 255, 0.3);
+      text-decoration: none;
     }
   }
 }

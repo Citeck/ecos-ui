@@ -446,7 +446,50 @@ export function* sagaGetBoardData({ api }, { payload }) {
   }
 }
 
+/**
+ * A failed load must still end the loading: only setDataCards lowers `isFirstLoading`, so without it the
+ * columns stay on skeletons forever. The cards already on screen are kept, and every column that was not
+ * fully loaded gets the error marker — it shows the error text and is requested again by the next fetch.
+ *
+ * The load sagas run under takeEvery, so a slow request outlives a board switch, a filter or a grouping
+ * change. Each of them replaces `dataCards` in the reducer, so another reference (or another board) means
+ * that the failed request is outdated and must not touch the newer data.
+ */
+function* handleGetDataError({ stateId, boardConfig, journalSetting }, requestDataCards) {
+  const { dataCards: prevDataCards, boardConfig: currentBoardConfig } = yield select(selectKanban, stateId);
+  const isOtherBoard = !!currentBoardConfig && get(currentBoardConfig, 'id') !== get(boardConfig, 'id');
+
+  if (prevDataCards !== requestDataCards || isOtherBoard) {
+    return;
+  }
+
+  const boardColumns = get(journalSetting, 'kanban.columns') || get(boardConfig, 'columns') || [];
+  const message = t('kanban.error.get-data');
+
+  const dataCards = boardColumns.map((column, i) => {
+    const records = get(prevDataCards, [i, 'records']) || [];
+    const prevTotalCount = get(prevDataCards, [i, 'totalCount']);
+    const isFullyLoaded = records.length === prevTotalCount && !get(prevDataCards, [i, 'error']);
+
+    return {
+      records,
+      totalCount: prevTotalCount || 0,
+      status: get(prevDataCards, [i, 'status']) || get(column, 'id', ''),
+      error: isFullyLoaded ? undefined : message
+    };
+  });
+
+  yield put(setDataCards({ stateId, dataCards }));
+  yield put(setTotalCount({ stateId, totalCount: dataCards.reduce((count, col) => count + col.totalCount, 0) }));
+  yield put(setLoading({ stateId, isLoading: false }));
+
+  NotificationManager.error(message, t('error'));
+}
+
 export function* sagaGetData({ api }, { payload }) {
+  let isDataSet = false;
+  let requestDataCards;
+
   try {
     const {
       boardConfig = {},
@@ -464,8 +507,11 @@ export function* sagaGetData({ api }, { payload }) {
       pagination.page += 1;
     }
 
-    let params = yield getGridParams({ journalConfig, journalSetting, pagination });
+    // First of all: the error handler compares this reference to tell a current request from an outdated one.
     const { dataCards: prevDataCards, kanbanSettings, relatedFilter: storedRelatedFilter } = yield select(selectKanban, stateId);
+    requestDataCards = prevDataCards;
+
+    let params = yield getGridParams({ journalConfig, journalSetting, pagination });
 
     // Fresh board load hands the resolved filter over in the payload; every repeated load (next page,
     // search, filter/preset, reload) has no payload and reads the one kept in the store.
@@ -623,6 +669,7 @@ export function* sagaGetData({ api }, { payload }) {
       .reduce((count, col) => count + get(col, 'totalCount', 0), 0);
 
     yield put(setDataCards({ stateId, dataCards }));
+    isDataSet = true;
     yield put(setTotalCount({ stateId, totalCount }));
     if (isEmpty(kanbanSettings)) {
       const hasWritePermission = yield call([AuthorityService, AuthorityService.hasConfigWritePermission], boardConfig.id);
@@ -631,6 +678,11 @@ export function* sagaGetData({ api }, { payload }) {
     yield sagaGetActions({ api }, { payload: { boardConfig, newRecordRefs, stateId } });
   } catch (e) {
     console.error('[kanban/sagaGetData saga] error', e);
+
+    // A failure after the cards are in the store (permissions, actions) leaves the board usable.
+    if (!isDataSet) {
+      yield call(handleGetDataError, payload, requestDataCards);
+    }
   }
 }
 
@@ -836,7 +888,7 @@ function* reloadColumns({ api, stateId, boardConfig, columnIds }) {
       const records = processCardRecords(entry.records, inputByKey, boardConfig);
       const serverTotalCount = typeof entry.totalCount === 'number' ? entry.totalCount : 0;
       const totalCount = Math.max(serverTotalCount, records.length);
-      updatedDataCards[colIndex] = { ...updatedDataCards[colIndex], records, totalCount };
+      updatedDataCards[colIndex] = { ...updatedDataCards[colIndex], records, totalCount, error: undefined };
     });
   }
 

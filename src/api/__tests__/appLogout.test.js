@@ -12,9 +12,14 @@ jest.mock('@/services/notifications', () => ({
   NotificationManager: { warning: jest.fn() }
 }));
 
+jest.mock('@/components/ai/AIAssistant/chatSessionStorage', () => ({
+  scheduleSessionEndOnLogout: jest.fn()
+}));
+
 import ecosFetch from '../../helpers/ecosFetch';
 import { AppApi } from '../app';
 
+import { scheduleSessionEndOnLogout } from '@/components/ai/AIAssistant/chatSessionStorage';
 import { NotificationManager } from '@/services/notifications';
 
 const mockEisConfig = config => {
@@ -85,5 +90,53 @@ describe('AppApi.doLogOut', () => {
 
     expect(window.location.assign).not.toHaveBeenCalled();
     expect(NotificationManager.warning).toHaveBeenCalledTimes(1);
+  });
+
+  // COREDEV-843: the AI assistant conversation ends with the logout, otherwise the same user logging
+  // in again continued it behind an empty chat. Its end is armed only when the page is to go away.
+  describe('AI assistant conversation', () => {
+    afterEach(() => {
+      new AppApi().setCustomLogoutAction(null);
+    });
+
+    it('is armed before the navigation to the logout url', async () => {
+      mockEisConfig({ eisId: 'ecos.example.com', logoutUrl: '/logout' });
+      window.location.assign.mockImplementation(() => {
+        expect(scheduleSessionEndOnLogout).toHaveBeenCalledTimes(1);
+      });
+
+      await AppApi.doLogOut();
+
+      expect(scheduleSessionEndOnLogout).toHaveBeenCalledTimes(1);
+      expect(window.location.assign).toHaveBeenCalledTimes(1);
+    });
+
+    it('is armed before a custom logout action runs', async () => {
+      const customAction = jest.fn(() => {
+        expect(scheduleSessionEndOnLogout).toHaveBeenCalledTimes(1);
+      });
+      new AppApi().setCustomLogoutAction(customAction);
+
+      await AppApi.doLogOut();
+
+      expect(customAction).toHaveBeenCalledTimes(1);
+      expect(scheduleSessionEndOnLogout).toHaveBeenCalledTimes(1);
+    });
+
+    it('is armed when eis.json cannot be loaded and the fallback url is used', async () => {
+      mockEisConfig(new Error('404'));
+
+      await AppApi.doLogOut();
+
+      expect(scheduleSessionEndOnLogout).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not armed when no logout url is found and the user stays on the page', async () => {
+      mockEisConfig({ eisId: 'ecos.example.com', logoutUrl: 'LOGOUT_URL' });
+
+      await AppApi.doLogOut();
+
+      expect(scheduleSessionEndOnLogout).not.toHaveBeenCalled();
+    });
   });
 });

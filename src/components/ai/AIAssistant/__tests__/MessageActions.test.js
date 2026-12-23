@@ -42,9 +42,8 @@ describe('MessageActions button ordering (positive on the right)', () => {
       { id: 'ABORT', label: 'Отменить', style: 'danger' }
     ];
     render(<MessageActions actions={actions} messageId="m" onActionClick={jest.fn()} />);
-    // These ids resolve via ACTION_LABEL_KEYS; the mocked `t` echoes the i18n key.
     // Order proves danger(ABORT)→default(SKIP)→primary(RETRY): positive on the right.
-    expect(labels()).toEqual(['ai-assistant.action.cancel', 'ai-assistant.action.skip', 'ai-assistant.action.retry']);
+    expect(labels()).toEqual(['Отменить', 'Пропустить', 'Повторить']);
   });
 
   it('does not mutate the incoming actions array', () => {
@@ -101,7 +100,6 @@ describe('MessageActions disabled state (gate no longer live)', () => {
     const mixed = [
       ...actions,
       { id: 'main_content|temp-file@a', label: 'Сохранить в контент', style: 'primary' },
-      // `file_cancel|<tempRef>` resolves through ACTION_LABEL_KEYS, so it renders the echoed key.
       { id: 'file_cancel|temp-file@a', label: 'Не сохранять', style: 'default' }
     ];
 
@@ -113,7 +111,7 @@ describe('MessageActions disabled state (gate no longer live)', () => {
     const save = screen.getByText('Сохранить в контент').closest('button');
     expect(save.disabled).toBe(false);
     expect(save.className).not.toContain('ai-assistant-chat__action-button--stale');
-    expect(screen.getByText('ai-assistant.action.cancel').closest('button').disabled).toBe(false);
+    expect(screen.getByText('Не сохранять').closest('button').disabled).toBe(false);
 
     fireEvent.click(save);
     expect(onActionClick).toHaveBeenCalledWith('main_content|temp-file@a', { messageId: 'm' });
@@ -215,5 +213,101 @@ describe('MessageActions disabled state (gate no longer live)', () => {
 
     fireEvent.click(screen.getByText('Развернуть'));
     expect(onActionClick).toHaveBeenCalledWith('deploy_confirm', { messageId: 'msg-3' });
+  });
+});
+
+describe('MessageActions labels (COREDEV-541)', () => {
+  it('shows the label of the backend verbatim, known ids included', () => {
+    const actions = [
+      { id: 'CONFIRM', label: 'Да, удалить сделку', style: 'primary' },
+      { id: 'REJECT', label: 'Оставить', style: 'danger' },
+      { id: 'file_cancel|temp-file@a', label: 'Не сохранять', style: 'default' }
+    ];
+    render(<MessageActions actions={actions} messageId="m" onActionClick={jest.fn()} />);
+    expect(labels()).toEqual(['Оставить', 'Не сохранять', 'Да, удалить сделку']);
+  });
+
+  it.each([undefined, null, '', '   '])('falls back to the translation when the label is %p', label => {
+    const actions = [
+      { id: 'CONFIRM', label, style: 'primary' },
+      { id: 'file_cancel|temp-file@a', label, style: 'default' }
+    ];
+    render(<MessageActions actions={actions} messageId="m" onActionClick={jest.fn()} />);
+    expect(labels()).toEqual(['ai-assistant.action.cancel', 'ai-assistant.action.confirm']);
+  });
+});
+
+describe('MessageActions of several files (COREDEV-554)', () => {
+  const pair = ref => [
+    { id: `new_record|${ref}`, label: 'Сохранить', style: 'primary' },
+    { id: `file_cancel|${ref}`, label: 'Отменить', style: 'default' }
+  ];
+  const fileNames = { 'temp-file@a': 'contract.txt', 'temp-file@b': 'invoice.txt' };
+
+  it('keeps the buttons of each file together under its name', () => {
+    const { container } = render(
+      <MessageActions
+        actions={[...pair('temp-file@a'), ...pair('temp-file@b')]}
+        messageId="m"
+        onActionClick={jest.fn()}
+        fileNames={fileNames}
+      />
+    );
+    const groups = [...container.querySelectorAll('.ai-assistant-chat__message-action-group')];
+    expect(groups.map(g => g.querySelector('.ai-assistant-chat__message-action-file').textContent)).toEqual([
+      'contract.txt',
+      'invoice.txt'
+    ]);
+    groups.forEach(g => expect([...g.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Отменить', 'Сохранить']));
+  });
+
+  it('sends the action of the file the button names', () => {
+    const onActionClick = jest.fn();
+    render(
+      <MessageActions
+        actions={[...pair('temp-file@a'), ...pair('temp-file@b')]}
+        messageId="m"
+        onActionClick={onActionClick}
+        fileNames={fileNames}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить: invoice.txt' }));
+    expect(onActionClick).toHaveBeenCalledWith('new_record|temp-file@b', { messageId: 'm' });
+  });
+
+  it('retires one file without touching the other, and keeps the gate buttons apart', () => {
+    const gate = { id: 'CONFIRM', label: 'Подтвердить', style: 'primary' };
+    const { container } = render(
+      <MessageActions
+        actions={[gate, ...pair('temp-file@a'), ...pair('temp-file@b')]}
+        messageId="m"
+        onActionClick={jest.fn()}
+        fileNames={fileNames}
+        resolvedFileTempRefs={['temp-file@a']}
+        disabled
+        stale
+      />
+    );
+    expect(screen.getByRole('button', { name: 'Сохранить: contract.txt' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Сохранить: invoice.txt' }).disabled).toBe(false);
+    expect(screen.getByText('Подтвердить').closest('.ai-assistant-chat__message-action-group')).toBeNull();
+    expect(screen.getByText('Подтвердить').disabled).toBe(true);
+    expect(container.querySelectorAll('button')).toHaveLength(5);
+  });
+
+  it('does not caption a single file, whose name still reaches the accessible name', () => {
+    const { container } = render(
+      <MessageActions actions={pair('temp-file@a')} messageId="m" onActionClick={jest.fn()} fileNames={fileNames} />
+    );
+    expect(container.querySelector('.ai-assistant-chat__message-action-file')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Отменить: contract.txt' })).toBeTruthy();
+  });
+
+  it('still separates the files when their names are unknown', () => {
+    const { container } = render(
+      <MessageActions actions={[...pair('temp-file@a'), ...pair('temp-file@b')]} messageId="m" onActionClick={jest.fn()} />
+    );
+    expect(container.querySelectorAll('.ai-assistant-chat__message-action-group')).toHaveLength(2);
+    expect(container.querySelector('.ai-assistant-chat__message-action-file')).toBeNull();
   });
 });

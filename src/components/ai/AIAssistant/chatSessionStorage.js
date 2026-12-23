@@ -23,11 +23,15 @@
  * either stops matching what the backend can still serve (see `readRecord`).
  */
 
-import { CHAT_REQUEST_RESUME_TTL_MS, CHAT_SESSION_TTL_MS } from './constants';
+import { API_ENDPOINTS, CHAT_REQUEST_RESUME_TTL_MS, CHAT_SESSION_TTL_MS } from './constants';
 
 import { getCurrentUserName } from '@/helpers/util';
 
 export const CHAT_SESSION_STORAGE_KEY = 'aiAssistantChatSession';
+
+// When this browser last logged out, in `localStorage` on purpose: unlike the record itself it has to
+// reach every tab, because each tab keeps its own copy of the record in its own `sessionStorage`.
+export const CHAT_LOGOUT_STORAGE_KEY = 'aiAssistantChatLoggedOutAt';
 
 const isNonEmptyString = value => typeof value === 'string' && value.length > 0;
 
@@ -113,6 +117,28 @@ const belongsToCurrentUser = record => {
 };
 
 /**
+ * Whether the record was written before the last logout in this browser (COREDEV-843).
+ *
+ * The owner check above lets the same user through, so without this a logout followed by a login
+ * of the same person continued the old conversation behind an empty chat. The tab that logs out
+ * drops its own record directly (`endSessionOnLogout`); this check reaches the other tabs, whose
+ * `sessionStorage` the logging-out tab cannot touch. A storage that cannot be read holds no marker,
+ * and the record is then kept — the same call as for an unknown user.
+ * @param {number} savedAt - When the record was written
+ * @returns {boolean} True when a logout has happened since
+ */
+const isWrittenBeforeLogout = savedAt => {
+  let loggedOutAt;
+  try {
+    loggedOutAt = Number(localStorage.getItem(CHAT_LOGOUT_STORAGE_KEY));
+  } catch (e) {
+    return false;
+  }
+
+  return loggedOutAt > 0 && savedAt <= loggedOutAt;
+};
+
+/**
  * Removes the stored session record entirely
  * @returns {void}
  */
@@ -160,7 +186,7 @@ const readRecord = () => {
     return null;
   }
 
-  if (!hasValidShape(parsed) || isExpired(parsed.savedAt) || !belongsToCurrentUser(parsed)) {
+  if (!hasValidShape(parsed) || isExpired(parsed.savedAt) || !belongsToCurrentUser(parsed) || isWrittenBeforeLogout(parsed.savedAt)) {
     // A malformed, outdated or foreign record is of no use to anybody — drop it right away
     clearSession();
     return null;
@@ -296,4 +322,84 @@ export const markRequestCompleted = () => {
   }
 
   writeRecord(record.conversationId, record.requestId, record.owner, record.agent, true);
+};
+
+// Whether this page ended its conversation on the way out of a logout. A page restored from the
+// back-forward cache keeps its module state, so the flag is still up there (`useUniversalChat`).
+let sessionEndedByLogout = false;
+
+/**
+ * Reports, once, that this page ended its conversation on a logout — for a page that came back from
+ * the back-forward cache and has to start a new conversation instead of the ended one.
+ * @returns {boolean} True when the conversation was ended since the last call
+ */
+export const consumeSessionEndedByLogout = () => {
+  const ended = sessionEndedByLogout;
+  sessionEndedByLogout = false;
+  return ended;
+};
+
+/**
+ * Ends the stored conversation of a page that is being left by a logout (COREDEV-843).
+ *
+ * Three things, in this order:
+ * 1. the record of this tab is read before the marker below is set, since the marker would hide it;
+ * 2. the logout time is put into `localStorage`: a chat open in another tab resets itself on the
+ *    `storage` event (`useUniversalChat`), and a record another tab holds is dropped the next time it
+ *    is read (`isWrittenBeforeLogout`); this tab's record is removed outright;
+ * 3. the conversation of this tab is deleted server-side, the same DELETE the "clear context" button
+ *    sends. It is fire-and-forget with `keepalive`: the page is going away and must not wait on the
+ *    assistant, and a DELETE that is lost costs only memory the backend sweeps by itself — nothing on
+ *    this side points at the conversation any more. A refusal is only reported to the console.
+ *
+ * Not called on the logout click itself but from `pagehide` (`scheduleSessionEndOnLogout`): a logout
+ * may still be cancelled by the browser's "leave the page?" dialog, and a chat that stayed on the page
+ * must keep its conversation on both sides.
+ * @returns {void}
+ */
+export const endSessionOnLogout = () => {
+  sessionEndedByLogout = true;
+  const record = readRecord();
+
+  try {
+    localStorage.setItem(CHAT_LOGOUT_STORAGE_KEY, String(Date.now()));
+  } catch (e) {
+    console.error('Failed to mark the logout for the AI assistant chat:', e);
+  }
+  clearSession();
+
+  if (!record) {
+    return;
+  }
+
+  const reportFailure = e => console.error('Failed to delete the AI assistant conversation on logout:', e);
+  try {
+    fetch(`${API_ENDPOINTS.UNIVERSAL_CONVERSATION}/${encodeURIComponent(record.conversationId)}`, {
+      method: 'DELETE',
+      keepalive: true
+    })
+      .then(response => {
+        // 404 is the conversation already gone — expired, lost to a restart — which is the goal anyway
+        if (response && !response.ok && response.status !== 404) {
+          console.warn(`AI assistant: the conversation was not deleted on logout, HTTP ${response.status}`);
+        }
+      })
+      .catch(reportFailure);
+  } catch (e) {
+    reportFailure(e);
+  }
+};
+
+/**
+ * Arms the end of the stored conversation for the moment the page is actually left by the logout
+ * that is starting now (COREDEV-843).
+ *
+ * `pagehide` fires only once the navigation commits, so a logout cancelled in the browser's
+ * "leave the page?" dialog — unsaved work in a model editor, a form — changes nothing in the chat.
+ * The listener stays armed after such a cancel, and the next unload of that page (a reload) ends the
+ * conversation: the user did ask to log out. Arming twice registers one listener.
+ * @returns {void}
+ */
+export const scheduleSessionEndOnLogout = () => {
+  window.addEventListener('pagehide', endSessionOnLogout, { once: true });
 };

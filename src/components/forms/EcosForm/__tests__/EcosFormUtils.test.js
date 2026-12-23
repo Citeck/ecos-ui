@@ -284,6 +284,27 @@ describe('EcosFormUtils', () => {
       expect(EcosFormUtils.stripHTML(html)).toBe('plain text without any HTML tags');
     });
   });
+  describe('postProcessingAttrsData method', () => {
+    const makeInputs = () => ({ 'docs:documents': { component: { key: 'docs:documents', type: 'textfield' } } });
+
+    it('skips an edge key without a matching field and keeps the other values', () => {
+      const inputByKey = makeInputs();
+      const recordData = { edge__docs: { protected: true }, 'docs:documents': 'doc', name: 'one' };
+
+      expect(EcosFormUtils.postProcessingAttrsData({ recordData, inputByKey })).toEqual({ 'docs:documents': 'doc', name: 'one' });
+      expect(inputByKey['docs:documents'].edge).toBeUndefined();
+    });
+
+    it('stores the edge on its field', () => {
+      const inputByKey = makeInputs();
+      const edge = { protected: true };
+
+      EcosFormUtils.postProcessingAttrsData({ recordData: { 'edge__docs:documents': edge }, inputByKey });
+
+      expect(inputByKey['docs:documents'].edge).toEqual(edge);
+    });
+  });
+
   describe('removeOutcomeButtonsAtts method', () => {
     const OUTCOME_CONFIRM = 'outcome_Confirm';
     const OUTCOME_REQUEST_INFO = 'outcome_RequestInfo';

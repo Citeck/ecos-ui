@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 
 import ChatInput from '../components/ChatInput';
@@ -191,4 +191,30 @@ describe('ChatInput accessible names of the icon buttons', () => {
       expect(String(ru[key] || '').trim()).not.toBe('');
     }
   );
+});
+
+describe('ChatInput file field (COREDEV-320)', () => {
+  it('hands the files over and empties the field, so the same file can be attached again', () => {
+    const onFileUpload = jest.fn();
+    const { container } = render(
+      <ChatInput
+        textareaRef={{ current: null }}
+        fileInputRef={{ current: null }}
+        message=""
+        isUniversal
+        onInputChange={jest.fn()}
+        onFileUpload={onFileUpload}
+      />
+    );
+    const input = container.querySelector('input[type="file"]');
+    const file = new File(['x'], 'old.txt');
+    const reset = jest.fn();
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    Object.defineProperty(input, 'value', { configurable: true, get: () => 'C:\\fakepath\\old.txt', set: reset });
+
+    fireEvent.change(input);
+
+    expect(onFileUpload).toHaveBeenCalledWith([file]);
+    expect(reset).toHaveBeenCalledWith('');
+  });
 });

@@ -991,8 +991,13 @@ export default class EcosFormUtils extends BaseEcosFormUtils {
       }
 
       if (attPath.indexOf(EDGE_PREFIX) === 0) {
-        let input = inputByKey[attPath.substring(EDGE_PREFIX.length)];
-        input.edge = recordData[attPath];
+        const edgeInput = lodashGet(inputByKey, [attPath.substring(EDGE_PREFIX.length)]);
+
+        // One key without a matching field must not break the processing of the whole record.
+        if (edgeInput) {
+          edgeInput.edge = recordData[attPath];
+        }
+
         continue;
       }
 

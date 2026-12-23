@@ -178,7 +178,7 @@ describe('BusinessAppMessage', () => {
     render(<BusinessAppMessage message={message} markdownComponents={markdownComponents} onActionClick={onActionClick} />);
 
     // SKIP id resolves via ACTION_LABEL_KEYS → echoed key; CANCEL falls back to its label.
-    fireEvent.click(screen.getByText('ai-assistant.action.skip'));
+    fireEvent.click(screen.getByText('Пропустить'));
     expect(onActionClick).toHaveBeenCalledWith('SKIP', { messageId: 'm3' });
 
     fireEvent.click(screen.getByText('Отмена'));
@@ -217,7 +217,7 @@ describe('BusinessAppMessage', () => {
       expect(button.className).toContain('ai-assistant-chat__action-button--stale');
     });
 
-    fireEvent.click(screen.getByText('ai-assistant.action.skip'));
+    fireEvent.click(screen.getByText('Пропустить'));
     expect(onActionClick).not.toHaveBeenCalled();
 
     // An in-flight request locks the same buttons without retiring them: the gate is still waiting,

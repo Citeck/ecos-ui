@@ -102,7 +102,14 @@ const ChatInput = ({
         multiple
         accept={FILE_UPLOAD_ACCEPT_STRING}
         style={{ display: 'none' }}
-        onChange={e => onFileUpload(e.target.files)}
+        onChange={e => {
+          // Copied first: `files` is a live list, emptied together with the field.
+          const files = Array.from(e.target.files || []);
+          // The browser reports a choice only when it differs from the one the field holds, so a
+          // file attached again after its chip was removed was silently ignored (COREDEV-320).
+          e.target.value = '';
+          onFileUpload(files);
+        }}
       />
     </div>
   );

@@ -2,8 +2,17 @@ import Records from '@citeck/records-core';
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 
 import editorContextService from '../EditorContextService';
+import { buildRequestError, describeRequestError, isRetryableRequestError } from '../aiRequestError';
 import { fetchAiStatus } from '../aiRequestPolling';
-import { loadSession, saveSession, clearActiveRequestId, clearSession, markRequestCompleted } from '../chatSessionStorage';
+import {
+  CHAT_LOGOUT_STORAGE_KEY,
+  consumeSessionEndedByLogout,
+  loadSession,
+  saveSession,
+  clearActiveRequestId,
+  clearSession,
+  markRequestCompleted
+} from '../chatSessionStorage';
 import {
   AI_INTENTS,
   MESSAGE_TYPES,
@@ -425,10 +434,31 @@ const createAIMessage = (responseData, options = {}) => {
 };
 
 /**
+ * Keeps on a message the names of the files its Save/Cancel buttons belong to. The buttons carry only
+ * a `tempRef`, and the names come beside them, in the live snapshot of that one response — a later
+ * one no longer lists a file that has been decided, while the history still shows its buttons.
+ * @param {Object} message - Message built by `createAIMessage`
+ * @param {Array<{tempRef: string, fileName: string}>} [pendingFiles]
+ * @returns {Object} The message, with `messageData.fileNames` when there is something to name
+ */
+const withFileNames = (message, pendingFiles) => {
+  const offered = (message.messageData?.actions || []).map(action => fileSaveActionTempRef(action && action.id)).filter(Boolean);
+  const named = (Array.isArray(pendingFiles) ? pendingFiles : []).filter(file => file?.fileName && offered.includes(file.tempRef));
+
+  if (named.length === 0) {
+    return message;
+  }
+
+  const fileNames = Object.fromEntries(named.map(file => [file.tempRef, file.fileName]));
+  return { ...message, messageData: { ...message.messageData, fileNames } };
+};
+
+/**
  * Hook for managing universal chat functionality
  * @param {Object} options - Configuration options
  * @param {Object} options.additionalContext - Additional context data
  * @param {Array} options.uploadedFiles - Uploaded files
+ * @param {boolean} options.isUploadingFile - Whether an attached file is still being uploaded; nothing is sent until it is
  * @param {Function} options.clearUploadedFiles - Function to clear uploaded files
  * @param {Function} options.clearAllContext - Function to clear all context
  * @param {boolean} options.isOpen - Whether the assistant panel is open (drives request restoration)
@@ -438,6 +468,7 @@ const useUniversalChat = (options = {}) => {
   const {
     additionalContext = { records: [], documents: [], attributes: [] },
     uploadedFiles = [],
+    isUploadingFile = false,
     clearUploadedFiles,
     clearAllContext,
     isOpen = false
@@ -625,6 +656,11 @@ const useUniversalChat = (options = {}) => {
   // on a request that may still be running, so that reopening the panel picks that request back up.
   const isRequestRestoredRef = useRef(false);
 
+  // Bumped when the user starts a turn — a sent question or a clicked action. The restore of a
+  // finished request (the effect further down) compares it to tell whether its answer is still the
+  // latest thing in the dialog when it arrives.
+  const turnCounterRef = useRef(0);
+
   // The panel state as the restore effect last saw it, so that the effect can tell an opening from
   // one of its own re-runs.
   const wasPanelOpenRef = useRef(false);
@@ -639,6 +675,9 @@ const useUniversalChat = (options = {}) => {
   // exactly once and the user was told it had not been. A ref is the only lock that holds within a
   // single cycle; same remedy as `isSendingRef` in `useEmailSend` (D-B-17).
   const isActionInFlightRef = useRef(false);
+
+  // Error notices whose «Retry» has been pressed: the same single-cycle lock for the retry button.
+  const retriedNoticeIdsRef = useRef(new Set());
 
   // Fetch status function for polling. `fetchAiStatus` reads the endpoint the way the backend means
   // it: a 404 is a lost request (`requestLost`, D-B-7), a 4xx/5xx with an `{ error }` body is the
@@ -742,7 +781,7 @@ const useUniversalChat = (options = {}) => {
       // in development, and a concurrent render may replay it), which would mint a second id and
       // queue the stage update twice. Nothing here reads `prevMessages`, so there is no reason for
       // it to live inside.
-      const resultMessage = createAIMessage(result, { setGenerationStages });
+      const resultMessage = withFileNames(createAIMessage(result, { setGenerationStages }), result.pendingFiles);
       // Mark the answer to a file click as a notice about that file rather than a step of the
       // dialog, so `isGateStale` does not count it as having moved the conversation past the
       // gate the same message may have offered next to the Save/Cancel pair.
@@ -1090,8 +1129,19 @@ const useUniversalChat = (options = {}) => {
     // watchdog. The result goes through the ordinary handler, so a restored gate is built by exactly
     // the same code that built it the first time (D-B-14).
     if (session.requestCompleted) {
+      // The answer may come back after the conversation was replaced — "clear context", or a logout
+      // in another tab (COREDEV-843) — and laid out then it would put the old gate into the new
+      // conversation, its buttons answering a pending step the new one does not have.
+      const generation = conversationGenerationRef.current;
+      // The input is not locked while this request travels, so the user may have started a new turn
+      // in the meantime. The old answer is out of date then, and appended after the new question it
+      // would read as the answer to it — a restored gate would even sit below the turn that replaced it.
+      const turn = turnCounterRef.current;
       fetchStatus(session.requestId)
         .then(data => {
+          if (generation !== conversationGenerationRef.current || turn !== turnCounterRef.current) {
+            return;
+          }
           if (data?.result) {
             handlePollingResult(data.result);
           }
@@ -1126,20 +1176,20 @@ const useUniversalChat = (options = {}) => {
   }, [isOpen, startPolling, activeRequestId, isLoading, fetchStatus, handlePollingResult]);
 
   // Handle submit
-  const handleSubmit = useCallback(
-    async e => {
-      e?.preventDefault();
-      if (!message.trim()) return;
+  //
+  // `replacedIds` are the messages of a failed attempt this one repeats: they leave the list, or the
+  // history would show the question twice.
+  const sendMessage = useCallback(
+    async (messageToProcess, replacedIds = []) => {
+      turnCounterRef.current++;
 
       // A new free-text turn is not a file save — clear any leftover tempRef from an earlier
       // action so this turn's result can't accidentally strip a still-live preview.
       clearPendingFileAction();
 
-      const userMessage = { id: generateUUID(), text: message, sender: 'user', timestamp: new Date() };
-      setMessages(prevMessages => [...prevMessages, userMessage]);
+      const userMessage = { id: generateUUID(), text: messageToProcess, sender: 'user', timestamp: new Date() };
+      setMessages(prevMessages => [...prevMessages.filter(msg => !replacedIds.includes(msg.id)), userMessage]);
 
-      const messageToProcess = message;
-      setMessage('');
       setIsLoading(true);
 
       // The conversation this turn belongs to. Nothing disables the clear button while a request is
@@ -1292,20 +1342,7 @@ const useUniversalChat = (options = {}) => {
           // conversation, 400 the validation reason. Dropping it left the user with a generic
           // "try again" for a state that retrying cannot fix (D-B-12). `userMessage` marks wording
           // that came from the backend and is safe to show as-is — unlike a transport failure.
-          const body = await response.json().catch(() => null);
-
-          if (body?.error) {
-            const err = new Error(body.error);
-            err.userMessage = body.error;
-            throw err;
-          }
-
-          // Refusals with an empty body (403 license, 404 conversation ownership) still have to name
-          // the status: the catch below shows `userMessage` and falls back to generic advice, so
-          // without it this computed message was built and thrown away.
-          const httpError = new Error(t('ai-assistant.chat.http-error', { status: response.status }));
-          httpError.userMessage = httpError.message;
-          throw httpError;
+          throw await buildRequestError(response);
         }
 
         requestAccepted = true;
@@ -1366,10 +1403,12 @@ const useUniversalChat = (options = {}) => {
           {
             id: generateUUID(),
             // Only the backend's own wording is shown; a transport error keeps the generic advice
-            text: error?.userMessage || t('ai-assistant.chat.request-error'),
+            text: describeRequestError(error, t('ai-assistant.chat.request-error')),
             sender: 'ai',
             timestamp: new Date(),
-            isError: true
+            isError: true,
+            // Not once the POST was accepted: the turn may be running there, and a repeat is a second one.
+            ...(!requestAccepted && isRetryableRequestError(error) && { retry: { text: messageToProcess, userMessageId: userMessage.id } })
           }
         ]);
 
@@ -1377,7 +1416,6 @@ const useUniversalChat = (options = {}) => {
       }
     },
     [
-      message,
       conversationId,
       additionalContext,
       uploadedFiles,
@@ -1388,6 +1426,39 @@ const useUniversalChat = (options = {}) => {
       clearPendingFileAction,
       takeOverStepper
     ]
+  );
+
+  // A question sent while its file is still uploading goes without the file, and the answer gives no
+  // sign of it (COREDEV-320). The text stays in the input until the upload is over.
+  const refuseWhileUploading = useCallback(() => {
+    if (!isUploadingFile) {
+      return false;
+    }
+    NotificationManager.warning(t('ai-assistant.file-upload.wait-before-send'), t('ai-assistant.file-upload.title'));
+    return true;
+  }, [isUploadingFile]);
+
+  const handleSubmit = useCallback(
+    async e => {
+      e?.preventDefault();
+      if (!message.trim() || refuseWhileUploading()) return;
+
+      setMessage('');
+      await sendMessage(message);
+    },
+    [message, refuseWhileUploading, sendMessage]
+  );
+
+  // Repeats a question whose sending failed, from the error notice that reported it. The draft in the
+  // input is not touched: the user may have started another question meanwhile.
+  const retryMessage = useCallback(
+    async notice => {
+      if (!notice?.retry || retriedNoticeIdsRef.current.has(notice.id) || refuseWhileUploading()) return;
+
+      retriedNoticeIdsRef.current.add(notice.id);
+      await sendMessage(notice.retry.text, [notice.id, notice.retry.userMessageId]);
+    },
+    [refuseWhileUploading, sendMessage]
   );
 
   // Cancel active request
@@ -1473,6 +1544,7 @@ const useUniversalChat = (options = {}) => {
       // A second click while the first is still travelling is not a second decision (D-B-DEPLOY-DBLCLICK).
       if (isActionInFlightRef.current) return;
       isActionInFlightRef.current = true;
+      turnCounterRef.current++;
 
       // Which pending file this action targets, null for a dialog action. One derivation for the
       // whole handler: it decides both what the result handler cleans up (the dead temp-file
@@ -1505,7 +1577,9 @@ const useUniversalChat = (options = {}) => {
         });
 
         if (!response.ok) {
-          throw new Error(`Error: ${response.status}`);
+          // Same reading as in `sendMessage`: a 409 names the request holding the conversation, and the
+          // generic "try again" in its place is advice that cannot help (COREDEV-554).
+          throw await buildRequestError(response);
         }
 
         const data = await response.json();
@@ -1624,7 +1698,7 @@ const useUniversalChat = (options = {}) => {
           ...prevMessages,
           {
             id: generateUUID(),
-            text: t('ai-assistant.chat.action-error'),
+            text: describeRequestError(error, t('ai-assistant.chat.action-error')),
             sender: 'ai',
             timestamp: new Date(),
             isError: true
@@ -1670,41 +1744,81 @@ const useUniversalChat = (options = {}) => {
   // Everything the "clear chat" button resets on this side. Kept together so that the storage
   // record and the id held in memory are always rewritten in the same breath — a wiped record next
   // to a live old id, or the reverse, is what makes the chat unrecoverable across a reload (D-B-14).
-  const resetConversationState = useCallback(() => {
-    // Nothing disables the clear button while a request runs, so the poll of that request is
-    // very much alive at this point. Left running it would deliver its answer into the chat the
-    // user has just emptied, and `isLoading` would keep the input blocked until it did.
-    stopPolling();
-    // A request that has been sent but not yet answered by `POST /universal/async` has no poll to
-    // stop yet, so it needs the token instead: `handleSubmit`/`handleActionClick` check it before
-    // touching anything that belongs to the conversation being replaced here.
-    conversationGenerationRef.current++;
-    // A terminal path like every other, and the reason this call is not inlined anywhere: the file
-    // whose save was in flight belongs to the conversation being discarded here. `stopPolling` sees
-    // to it that no result of that request ever reaches `handlePollingResult`, so nothing would
-    // consume the tracked tempRef — and the first answer of the *fresh* conversation would be read
-    // as the reply to that save: stamped `isFileActionNotice`, its `agentStatus` left standing, and
-    // the dead tempRef free to strip an image out of a message it has nothing to do with.
-    clearPendingFileAction();
-    setIsLoading(false);
-    setMessages([]);
-    setConversationId(generateUUID());
-    // The new conversation is empty on both sides now — nothing is hidden behind the empty list any
-    // more, so the next agent switch is judged by the messages alone, as it is before any reload.
-    setHasRestoredConversation(false);
-    clearSession();
-    setConversationForceIntent(null);
-    clearStepperCleanupTimer();
-    setActiveBusinessAppProgress(null);
-    setGenerationStages(null);
-    setAgentStatus(null);
-    setAutoContextArtifacts([]);
+  // `keepPageContext` is for a reset the user did not ask for on this page — a logout in another tab
+  // or before a return from the back-forward cache (COREDEV-843): the conversation and what was
+  // gathered for it end, while the editor the page is showing stays its context. Called with no
+  // argument ("clear context"), everything goes.
+  const resetConversationState = useCallback(
+    ({ keepPageContext = false } = {}) => {
+      // Nothing disables the clear button while a request runs, so the poll of that request is
+      // very much alive at this point. Left running it would deliver its answer into the chat the
+      // user has just emptied, and `isLoading` would keep the input blocked until it did.
+      stopPolling();
+      // A request that has been sent but not yet answered by `POST /universal/async` has no poll to
+      // stop yet, so it needs the token instead: `handleSubmit`/`handleActionClick` check it before
+      // touching anything that belongs to the conversation being replaced here.
+      conversationGenerationRef.current++;
+      // A terminal path like every other, and the reason this call is not inlined anywhere: the file
+      // whose save was in flight belongs to the conversation being discarded here. `stopPolling` sees
+      // to it that no result of that request ever reaches `handlePollingResult`, so nothing would
+      // consume the tracked tempRef — and the first answer of the *fresh* conversation would be read
+      // as the reply to that save: stamped `isFileActionNotice`, its `agentStatus` left standing, and
+      // the dead tempRef free to strip an image out of a message it has nothing to do with.
+      clearPendingFileAction();
+      setIsLoading(false);
+      setMessages([]);
+      setConversationId(generateUUID());
+      // The new conversation is empty on both sides now — nothing is hidden behind the empty list any
+      // more, so the next agent switch is judged by the messages alone, as it is before any reload.
+      setHasRestoredConversation(false);
+      clearSession();
+      setConversationForceIntent(null);
+      clearStepperCleanupTimer();
+      setActiveBusinessAppProgress(null);
+      setGenerationStages(null);
+      setAgentStatus(null);
+      setAutoContextArtifacts([]);
 
-    clearAllContext?.();
-    clearUploadedFiles?.();
+      // The manual selection and the staged files go either way: they were gathered for the conversation
+      // that has just ended. `clearAllContext` brings the record of the open card back by itself.
+      clearAllContext?.();
+      clearUploadedFiles?.();
+      // The editor the page shows (BPMN, script) stays its context unless the user cleared the chat
+      if (!keepPageContext) {
+        editorContextService.clearContext();
+      }
+    },
+    [stopPolling, clearAllContext, clearUploadedFiles, clearPendingFileAction, clearStepperCleanupTimer]
+  );
 
-    editorContextService.clearContext();
-  }, [stopPolling, clearAllContext, clearUploadedFiles, clearPendingFileAction, clearStepperCleanupTimer]);
+  // A logout in another tab of this browser ends the conversation here too (COREDEV-843). The record
+  // in this tab's storage is dropped by the logout marker on its next read, but a chat already
+  // mounted holds its id in memory: left alone it would go on sending it after the same user logs in
+  // again, and write it back with a fresh timestamp. `storage` fires only in the other tabs, which is
+  // exactly the audience — the tab that logs out is unloading. The reset is local: the conversation
+  // is not this tab's to delete server-side, and the session that could have done it is gone.
+  useEffect(() => {
+    const handleStorage = event => {
+      if (event.key === CHAT_LOGOUT_STORAGE_KEY && event.newValue) {
+        resetConversationState({ keepPageContext: true });
+      }
+    };
+    // A page left by the logout may come back from the back-forward cache with this hook alive and
+    // the ended conversation still in memory: its record is gone and its DELETE may still be on the
+    // way, so going on with that id would talk to a conversation being erased. Only a page that did
+    // end its conversation on the way out (`consumeSessionEndedByLogout`) is reset.
+    const handlePageShow = event => {
+      if (event.persisted && consumeSessionEndedByLogout()) {
+        resetConversationState({ keepPageContext: true });
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [resetConversationState]);
 
   // The clear that is currently in flight, if any. Nothing disables the button while its DELETE
   // travels, so a double click used to send two of them: the second one answers 404 — the
@@ -1798,6 +1912,7 @@ const useUniversalChat = (options = {}) => {
 
     // Actions
     handleSubmit,
+    retryMessage,
     handleActionClick,
     selectDeployScope,
     cancelRequest,

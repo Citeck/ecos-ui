@@ -2,9 +2,10 @@ import { useState, useCallback } from 'react';
 
 import aiAssistantService from '../AIAssistantService';
 import editorContextService, { CONTEXT_TYPES } from '../EditorContextService';
+import { buildRequestError, describeRequestError } from '../aiRequestError';
+import { fetchAiStatus } from '../aiRequestPolling';
 import { generateUUID } from '../utils';
 
-import { fetchAiStatus } from '../aiRequestPolling';
 import usePolling from './usePolling';
 
 import { API_ENDPOINTS, BPMN_AI_REQUEST_WAIT_MS } from '@/components/ai/AIAssistant/constants';
@@ -166,7 +167,7 @@ const useContextualChat = (options = {}) => {
         });
 
         if (!response.ok) {
-          throw new Error(`Error: ${response.status}`);
+          throw await buildRequestError(response);
         }
 
         const data = await response.json();
@@ -195,7 +196,7 @@ const useContextualChat = (options = {}) => {
           ...prevMessages,
           {
             id: generateUUID(),
-            text: t('ai-assistant.chat.request-error'),
+            text: describeRequestError(error, t('ai-assistant.chat.request-error')),
             sender: 'ai',
             timestamp: new Date(),
             isError: true

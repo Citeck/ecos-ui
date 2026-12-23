@@ -37,6 +37,7 @@ import { t } from '@/helpers/export/util';
  * @param {boolean} props.actionsStale - Whether the gate of this message is no longer live, without
  *   the in-flight freeze folded in; drives what a card displays (the deploy scope it sent, the hint
  *   it is waiting on) as opposed to what it lets the user click
+ * @param {Function} [props.onRetry] - (message) => void; given while a failed send may be repeated
  * @param {Function} props.onSelectDeployScope - (messageId, scopeKey) => void; records a deploy
  *   card's draft scope on the message so it survives the unmount that minimizing the chat causes
  */
@@ -51,6 +52,7 @@ const MessageItem = ({
   isApplyingTextChanges,
   isApplyingScriptChanges,
   onActionClick,
+  onRetry,
   onSelectDeployScope,
   actionsDisabled = false,
   actionsFrozen = false,
@@ -166,6 +168,7 @@ const MessageItem = ({
             frozen={actionsFrozen}
             stale={actionsStale}
             resolvedFileTempRefs={message.messageData.resolvedFileTempRefs}
+            fileNames={message.messageData.fileNames}
           />
         )}
       </>
@@ -194,6 +197,14 @@ const MessageItem = ({
         <div className="ai-assistant-chat__cancel-action">
           <button className="ai-assistant-chat__action-button ai-assistant-chat__action-button--cancel" onClick={onCancelRequest}>
             {t('ai-assistant.action.cancel')}
+          </button>
+        </div>
+      )}
+
+      {message.retry && onRetry && (
+        <div className="ai-assistant-chat__message-actions">
+          <button type="button" className="ai-assistant-chat__action-button" onClick={() => onRetry(message)}>
+            {t('ai-assistant.action.retry')}
           </button>
         </div>
       )}
