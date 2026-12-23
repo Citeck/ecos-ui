@@ -19,7 +19,7 @@ import ActionsResolver from './handler/ActionsResolver';
 import RecordActionsResolver from './handler/RecordActionsResolver';
 import actionsApi from './recordActionsApi';
 import { DetailActionResult, getActionResultTitle, getRef, notifyFailure, notifySuccess } from './util/actionUtils';
-import { ResultTypes } from './util/constants';
+import { ResultTypes, normalizeResultType } from './util/constants';
 
 import DialogManager from '@/components/common/dialogs/Manager';
 import { EVENTS } from '@/components/dashboard/widgets/BaseWidget';
@@ -38,6 +38,72 @@ const createBatchContext = () => ({
     this.cancelled = true;
   }
 });
+
+const hasNonEmptyStatus = data => {
+  const status = get(data, 'status');
+  return status != null && String(status).trim() !== '';
+};
+
+const extractPlainMessage = result => {
+  const data = get(result, 'data');
+
+  if (isString(data)) {
+    return data;
+  }
+
+  const message = get(data, 'message');
+  return isString(message) ? message : '';
+};
+
+const formatMessageEntry = result => {
+  const data = get(result, 'data');
+  const rawStatus = isString(data) ? undefined : get(data, 'status');
+  const status = rawStatus != null ? String(rawStatus).trim() : '';
+  const message = extractPlainMessage(result);
+
+  if (status) {
+    return message ? `${status}: ${message}` : status;
+  }
+
+  return message;
+};
+
+const mergeMessageResult = (prev, next) => {
+  const normalizedNext = {
+    ...next,
+    type: ResultTypes.MSG
+  };
+
+  if (!prev || normalizeResultType(get(prev, 'type')) !== ResultTypes.MSG) {
+    return normalizedNext;
+  }
+
+  if (!hasNonEmptyStatus(get(prev, 'data')) && !hasNonEmptyStatus(get(normalizedNext, 'data'))) {
+    const messages = [extractPlainMessage(prev), extractPlainMessage(normalizedNext)].filter(msg => msg.length > 0);
+    const prevData = isObject(prev.data) ? prev.data : {};
+    const nextData = isObject(normalizedNext.data) ? normalizedNext.data : {};
+
+    return {
+      ...prev,
+      ...normalizedNext,
+      type: ResultTypes.MSG,
+      data: {
+        ...prevData,
+        ...nextData,
+        message: messages.join('\n')
+      }
+    };
+  }
+
+  const formattedEntries = [formatMessageEntry(prev), formatMessageEntry(normalizedNext)].filter(entry => entry.length > 0);
+
+  return {
+    type: ResultTypes.MSG,
+    data: {
+      message: formattedEntries.join('\n')
+    }
+  };
+};
 
 const Labels = {
   RECORDS_NOT_ALLOWED_TITLE: 'records-actions.dialog.all-records-not-allowed.title',
@@ -760,14 +826,18 @@ class RecordActions {
       // Cause: https://citeck.atlassian.net/browse/ECOSUI-1562
       if (byBatch) {
         const chunks = chunk(allowedRecords, execForRecordsBatchSize);
+        const aggregatedResults = [];
+        const partialPreProcessedResults = [];
+        let hasResultsType = false;
+        let aggregatedMessageResult = null;
+        let hasBooleanSuccess = false;
+        let otherResult = null;
 
         if (isQueryRecords) {
           allowedRecords.forEach(r => chunkedRecords.push(getRef(r)));
         }
 
         const executeChunks = async chunks => {
-          let results = {};
-
           for (let i = 0; i < chunks.length; i++) {
             if (batchContext.cancelled) {
               break;
@@ -816,13 +886,8 @@ class RecordActions {
                 )
               });
 
-              actResult = {
-                ...(isObject(actResult) ? actResult : {}),
-                type: get(actResult, 'type', ResultTypes.RESULTS),
-                data: {
-                  results: [...get(actResult, 'data.results', []), ...preResult.results]
-                }
-              };
+              hasResultsType = true;
+              aggregatedResults.push(...preResult.results);
 
               continue;
             }
@@ -833,6 +898,10 @@ class RecordActions {
               break;
             }
 
+            if (!isEmpty(preResult.results)) {
+              partialPreProcessedResults.push(...preResult.results);
+            }
+
             const error = get(result, 'error');
 
             if (get(result, 'code') === 504) {
@@ -840,13 +909,11 @@ class RecordActions {
             }
 
             if (isBoolean(result)) {
-              if (actResult === undefined || isBoolean(actResult)) {
-                actResult = Boolean(actResult || result);
+              if (result) {
+                hasBooleanSuccess = true;
               }
             } else if (!result) {
-              if (actResult === undefined) {
-                actResult = false;
-              }
+              // Falsy chunk result leaves fallback at false when no other result is accumulated
             } else if (error) {
               // Cause: https://citeck.atlassian.net/browse/ECOSUI-1578
               await DetailActionResult.setStatus(chunkedRecords, {
@@ -867,85 +934,108 @@ class RecordActions {
 
               delete result.error;
 
-              actResult = {
-                ...(isObject(actResult) ? actResult : {}),
-                ...(result || {}),
-                type: get(result, 'type', get(actResult, 'type', ResultTypes.RESULTS)),
-                data: {
-                  results: [
-                    ...get(actResult, 'data.results', []),
-                    ...filteredRecords.map(item => ({
-                      message: error,
-                      status: 'ERROR',
-                      nodeRef: getRef(item)
-                    }))
-                  ]
-                }
-              };
-            } else {
-              await DetailActionResult.showPreviewRecords(
-                allowedRecords.map(r => getRef(r)),
-                {
-                  ...resultOptions,
-                  withoutLoader: true,
-                  forRecords: get(result, 'data.results', []).map(item => getRef(item))
-                }
+              hasResultsType = true;
+              aggregatedResults.push(
+                ...filteredRecords.map(item => ({
+                  message: error,
+                  status: 'ERROR',
+                  nodeRef: getRef(item)
+                }))
               );
+            } else {
+              const normalizedResultType = normalizeResultType(get(result, 'type'));
+              const isResultsPayload = normalizedResultType === ResultTypes.RESULTS || Array.isArray(get(result, 'data.results'));
 
-              if (batchContext.cancelled) {
-                break;
-              }
+              if (isResultsPayload) {
+                await DetailActionResult.showPreviewRecords(
+                  allowedRecords.map(r => getRef(r)),
+                  {
+                    ...resultOptions,
+                    withoutLoader: true,
+                    forRecords: get(result, 'data.results', []).map(item => getRef(item))
+                  }
+                );
 
-              actResult = {
-                ...(isObject(actResult) ? actResult : {}),
-                ...(result || {}),
-                data: {
-                  results: [...get(actResult, 'data.results', []), ...get(result, 'data.results', [])]
+                if (batchContext.cancelled) {
+                  break;
                 }
-              };
 
-              if (!isEmpty(chunkedRecords)) {
-                await DetailActionResult.setStatus(chunkedRecords, {
-                  ...resultOptions,
-                  withoutLoader: true,
-                  forRecords: get(result, 'data.results', []).map(item => getRef(item)),
-                  statuses: get(result, 'data.results', []).reduce(
-                    (result, current) => ({
-                      ...result,
-                      [getRef(current)]: {
-                        type: current.status,
-                        message: current.message || ''
-                      }
-                    }),
-                    {}
-                  )
-                });
+                hasResultsType = true;
+                aggregatedResults.push(...get(result, 'data.results', []));
+
+                const resultMessage = get(result, 'data.message');
+                if (isString(resultMessage) && resultMessage.length > 0) {
+                  aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, {
+                    type: ResultTypes.MSG,
+                    data: { message: resultMessage }
+                  });
+                }
+
+                if (!isEmpty(chunkedRecords)) {
+                  await DetailActionResult.setStatus(chunkedRecords, {
+                    ...resultOptions,
+                    withoutLoader: true,
+                    forRecords: get(result, 'data.results', []).map(item => getRef(item)),
+                    statuses: get(result, 'data.results', []).reduce(
+                      (result, current) => ({
+                        ...result,
+                        [getRef(current)]: {
+                          type: current.status,
+                          message: current.message || ''
+                        }
+                      }),
+                      {}
+                    )
+                  });
+                }
+              } else if (normalizedResultType === ResultTypes.MSG) {
+                aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, result);
+              } else {
+                otherResult =
+                  normalizedResultType && normalizedResultType !== result.type ? { ...result, type: normalizedResultType } : result;
               }
             }
-
-            results = {
-              ...results,
-              ...preResult
-            };
           }
-
-          return results;
         };
 
         // Cause: https://citeck.atlassian.net/browse/ECOSUI-1567
         if (execForRecordsParallelBatchesCount && execForRecordsParallelBatchesCount > 1) {
           const parallelChunks = chunk(chunks, execForRecordsParallelBatchesCount);
-          const results = await Promise.all(parallelChunks.map(item => executeChunks(item)));
-
-          preResult = results.reduce(
-            (result, current) => ({
-              ...result,
-              ...current
-            }),
-            {}
-          );
+          await Promise.all(parallelChunks.map(item => executeChunks(item)));
         } else {
-          preResult = await executeChunks(chunks);
+          await executeChunks(chunks);
+        }
+
+        if (!batchContext.cancelled) {
+          if (hasResultsType) {
+            const combinedMessage = aggregatedMessageResult ? formatMessageEntry(aggregatedMessageResult) : '';
+            actResult = {
+              type: ResultTypes.RESULTS,
+              data: {
+                results: [...aggregatedResults, ...partialPreProcessedResults],
+                ...(combinedMessage ? { message: combinedMessage } : {})
+              }
+            };
+          } else if (aggregatedMessageResult) {
+            if (partialPreProcessedResults.length > 0) {
+              const combinedMessage = formatMessageEntry(aggregatedMessageResult);
+              actResult = {
+                type: ResultTypes.RESULTS,
+                data: {
+                  results: [...partialPreProcessedResults],
+                  ...(combinedMessage ? { message: combinedMessage } : {})
+                }
+              };
+            } else {
+              actResult = aggregatedMessageResult;
+            }
+          } else if (otherResult) {
+            actResult = otherResult;
+          } else if (hasBooleanSuccess) {
+            actResult = true;
+          } else {
+            actResult = false;
+          }
         }
       } else {
         preResult = await RecordActions._preProcessAction({ records: allowedRecords, action, context }, 'execForRecords');
@@ -982,10 +1072,22 @@ class RecordActions {
         actResult = false;
       }
 
-      if (!isBoolean(actResult) && get(preResult, 'preProcessedRecords')) {
+      if (!byBatch && !isBoolean(actResult) && get(preResult, 'preProcessedRecords')) {
         if (get(actResult, 'error')) {
           RecordActions._showTimeoutMessageDialog(actResult);
-        } else {
+        } else if (normalizeResultType(get(actResult, 'type')) === ResultTypes.MSG && !isEmpty(preResult.results)) {
+          const combinedMessage = formatMessageEntry(actResult);
+          actResult = {
+            type: ResultTypes.RESULTS,
+            data: {
+              results: [...preResult.results],
+              ...(combinedMessage ? { message: combinedMessage } : {})
+            }
+          };
+        } else if (
+          isObject(actResult.data) &&
+          (normalizeResultType(actResult.type) === ResultTypes.RESULTS || Array.isArray(actResult.data.results))
+        ) {
           actResult.data.results = [...(actResult.data.results || []), ...(preResult.results || [])];
         }
       }
@@ -1200,6 +1302,7 @@ class RecordActions {
 
     const aggregatedResults = [];
     let hasResultsType = false;
+    let aggregatedMessageResult = null;
     let hasBooleanSuccess = false;
     let hasLoadError = false;
     let loadError = null;
@@ -1234,14 +1337,26 @@ class RecordActions {
         return false;
       }
 
-      if (get(pageResult, 'type') === ResultTypes.RESULTS && Array.isArray(get(pageResult, 'data.results'))) {
+      const pageResultType = normalizeResultType(get(pageResult, 'type'));
+
+      if (pageResultType === ResultTypes.RESULTS && Array.isArray(get(pageResult, 'data.results'))) {
         hasResultsType = true;
         aggregatedResults.push(...pageResult.data.results);
+
+        const pageMessage = get(pageResult, 'data.message');
+        if (isString(pageMessage) && pageMessage.length > 0) {
+          aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, {
+            type: ResultTypes.MSG,
+            data: { message: pageMessage }
+          });
+        }
+      } else if (pageResultType === ResultTypes.MSG) {
+        aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, pageResult);
       } else if (pageResult === true) {
         hasBooleanSuccess = true;
       }
 
-      if (showProcess && !noResultModal && !hasResultsType) {
+      if (showProcess && !noResultModal && !hasResultsType && !aggregatedMessageResult) {
         progressInfoDialog = info(
           t('group-action.message.in-progress', { name: action.name }),
           t('group-action.message.processed', { total: dataTotalCount, count: processedCount }),
@@ -1276,16 +1391,22 @@ class RecordActions {
     }
 
     if (hasResultsType) {
+      const combinedMessage = aggregatedMessageResult ? formatMessageEntry(aggregatedMessageResult) : '';
       return {
         type: ResultTypes.RESULTS,
         data: {
-          results: aggregatedResults
+          results: aggregatedResults,
+          ...(combinedMessage ? { message: combinedMessage } : {})
         }
       };
     }
 
     if (noResultModal) {
       return hasBooleanSuccess;
+    }
+
+    if (aggregatedMessageResult) {
+      return aggregatedMessageResult;
     }
 
     info('success', t('group-action.message.done-name', { action: action.name }), true);

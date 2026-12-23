@@ -13,7 +13,7 @@ import EcosFormUtils from '@/components/forms/EcosForm/EcosFormUtils';
 import DialogManager from '@/components/common/dialogs/Manager';
 import ExecuteInfoAction from '../components/ExecuteInfoAction';
 
-import { ResultTypes } from './constants';
+import { ResultTypes, normalizeResultType } from './constants';
 
 import { NotificationManager } from '@/services/notifications';
 
@@ -146,13 +146,17 @@ export function prepareResult(result) {
     return formatArrayResult(result);
   }
 
+  if (!result || typeof result !== 'object') {
+    return result;
+  }
+
   if (result.error) {
     console.error(result.error);
     return { type: ResultTypes.ERROR, data: { message: result.error } };
   }
 
   return {
-    type: result.type,
+    type: normalizeResultType(result.type),
     data: result.data
   };
 }
@@ -323,8 +327,8 @@ export const DetailActionResult = {
     return showDetailActionResult(res(previewRecords), DetailActionResult.options);
   },
 
-  showResult: async (result = {}, options) => {
-    DetailActionResult.options = { ...DetailActionResult.options, ...options, isLoading: false };
+  showResult: async (result = {}, options = {}) => {
+    DetailActionResult.options = { ...DetailActionResult.options, withConfirm: false, ...options, isLoading: false };
     const res = prepareResult(cloneDeep(result));
 
     if (!Object.values(ResultTypes).includes(get(res, 'type'))) {
@@ -349,12 +353,14 @@ export const DetailActionResult = {
         });
       }
 
+      const forRecords = get(options, 'forRecords');
+
       res.data.results = res.data.results.map(r => {
         const id = getRef(r);
         let status = packedActionStatus(r.status);
 
-        if (!isEmpty(options.forRecords)) {
-          status = options.forRecords.includes(id) ? packedActionStatus(r.status) : get(options, ['statusesByRecords', id]);
+        if (!isEmpty(forRecords)) {
+          status = forRecords.includes(id) ? packedActionStatus(r.status) : get(options, ['statusesByRecords', id]);
         }
 
         return setDisplayDataRecord(r, status, r.message);

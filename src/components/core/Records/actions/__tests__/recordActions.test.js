@@ -856,4 +856,558 @@ describe('RecordActions execAsForRecords features, batchContext, cancellation, a
     expect(updateRecordsSpy).not.toHaveBeenCalled();
     expect(showResultSpy).not.toHaveBeenCalled();
   });
+
+  describe('ActionResultMessage (type: "MESSAGE" / ResultTypes.MSG) end-to-end handling', () => {
+    let showCustomDialogSpy;
+    let showInfoDialogSpy;
+    let showResultSpy;
+    let showPreviewSpy;
+    let setStatusSpy;
+    let updateRecordsSpy;
+    let allowedInfoSpy;
+
+    beforeEach(() => {
+      DetailActionResult.options = undefined;
+      showCustomDialogSpy = jest.spyOn(DialogManager, 'showCustomDialog').mockImplementation(props => {
+        props.onHide && props.onHide();
+        return { hide: jest.fn() };
+      });
+      showInfoDialogSpy = jest.spyOn(DialogManager, 'showInfoDialog').mockImplementation(props => ({
+        props,
+        hide: jest.fn(),
+        setVisible: jest.fn()
+      }));
+      showResultSpy = jest.spyOn(DetailActionResult, 'showResult');
+      showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: jest.fn() });
+      setStatusSpy = jest.spyOn(DetailActionResult, 'setStatus').mockResolvedValue({ hide: jest.fn() });
+      updateRecordsSpy = jest.spyOn(recordActions.constructor, '_updateRecords').mockImplementation(() => {});
+      allowedInfoSpy = jest
+        .spyOn(recordActions, '_getActionAllowedInfoForRecords')
+        .mockImplementation(allowedRecords => ({ allowedRecords, notAllowedRecords: [] }));
+    });
+
+    afterEach(() => {
+      delete TEST_ACTION_CONFIG.callback;
+      DetailActionResult.options = undefined;
+      jest.restoreAllMocks();
+    });
+
+    it('execForRecord displays ActionResultMessage in DetailActionResult / DialogManager.showCustomDialog', async () => {
+      TEST_ACTION_CONFIG.callback = () => ({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+
+      const result = await recordActions.execForRecord('emodel/doc@1', { ...TEST_ACTION_CONFIG, name: 'Test action' });
+
+      expect(result).toEqual({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      const dialogConfig = showCustomDialogSpy.mock.calls[0][0];
+      expect(dialogConfig.body.props.type).toBe(ResultTypes.MSG);
+      expect(dialogConfig.body.props.data).toEqual({ message: 'Line 1\nLine 2' });
+    });
+
+    it('execForRecords (single call) displays ActionResultMessage without clobbering data.message', async () => {
+      TEST_ACTION_CONFIG.callback = () => ({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+
+      const result = await recordActions.execForRecords(['emodel/doc@1'], { ...TEST_ACTION_CONFIG, id: 'msg-single', name: 'Test action' });
+
+      expect(result).toEqual({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      const dialogConfig = showCustomDialogSpy.mock.calls[0][0];
+      expect(dialogConfig.body.props.type).toBe(ResultTypes.MSG);
+      expect(dialogConfig.body.props.data).toEqual({ message: 'Line 1\nLine 2' });
+    });
+
+    it('execForRecords (byBatch) preserves ResultTypes.MSG without clobbering data into results[] and joins multi-batch messages with newline', async () => {
+      currentHandlerImpl = async records => ({
+        type: 'MESSAGE',
+        data: { message: `Processed ${records.map(r => r.id).join(',')}` }
+      });
+
+      const result = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+        id: 'msg-by-batch',
+        name: 'Batch msg action',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        config: {}
+      });
+
+      expect(result).toEqual({
+        type: ResultTypes.MSG,
+        data: { message: 'Processed emodel/doc@1\nProcessed emodel/doc@2' }
+      });
+      // Initial preview before chunks only; must not run per-chunk RESULTS preview/setStatus
+      expect(showPreviewSpy).toHaveBeenCalledTimes(1);
+      expect(setStatusSpy).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      const dialogConfig = showCustomDialogSpy.mock.calls[0][0];
+      expect(dialogConfig.body.props.type).toBe(ResultTypes.MSG);
+      expect(dialogConfig.body.props.data).toEqual({ message: 'Processed emodel/doc@1\nProcessed emodel/doc@2' });
+    });
+
+    it('execForRecords with preProcessedRecords preserves both skipped rows and ResultTypes.MSG message', async () => {
+      jest.spyOn(recordActions.constructor, '_preProcessAction').mockResolvedValueOnce({
+        preProcessed: true,
+        configMerged: false,
+        hasError: false,
+        results: [{ recordRef: 'emodel/doc@1', disp: 'Doc 1', status: 'SKIPPED', message: 'Skipped' }],
+        preProcessedRecords: ['emodel/doc@1']
+      });
+      TEST_ACTION_CONFIG.callback = () => ({ type: ResultTypes.MSG, data: { message: 'Batch message' } });
+
+      const result = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+        ...TEST_ACTION_CONFIG,
+        id: 'msg-preprocess',
+        name: 'Preprocess msg action'
+      });
+
+      expect(result).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/doc@1', disp: 'Doc 1', status: 'SKIPPED', message: 'Skipped' }],
+          message: 'Batch message'
+        }
+      });
+      expect(showResultSpy).toHaveBeenCalledWith(result, expect.any(Object));
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      const dialogBody = showCustomDialogSpy.mock.calls[0][0].body;
+      expect(dialogBody.props.type).toBe(ResultTypes.RESULTS);
+      expect(dialogBody.props.data.message).toBe('Batch message');
+      expect(dialogBody.props.data.results).toEqual([expect.objectContaining({ nodeRef: 'emodel/doc@1', message: 'Skipped' })]);
+    });
+
+    it.each([
+      ['MSG then SKIPPED', true],
+      ['SKIPPED then MSG', false]
+    ])(
+      'execForRecords (byBatch) mixed MSG + preActionModule full-chunk skip (%s) preserves both rows and message',
+      async (_label, msgFirst) => {
+        const preProcessSpy = jest.spyOn(recordActions.constructor, '_preProcessAction').mockImplementation(async ({ records }) => {
+          const recId = records[0].id;
+          const isSkippedChunk = msgFirst ? recId === 'emodel/doc@2' : recId === 'emodel/doc@1';
+
+          if (isSkippedChunk) {
+            return {
+              preProcessed: true,
+              configMerged: false,
+              hasError: false,
+              results: [{ recordRef: recId, disp: recId, status: 'SKIPPED', message: 'Skipped by preAction' }],
+              preProcessedRecords: [recId]
+            };
+          }
+
+          return { preProcessed: false, configMerged: false, hasError: false };
+        });
+
+        currentHandlerImpl = async () => ({
+          type: 'MESSAGE',
+          data: { message: 'Visible' }
+        });
+
+        const expectedSkippedId = msgFirst ? 'emodel/doc@2' : 'emodel/doc@1';
+        const result = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+          id: `msg-batch-skip-${msgFirst}`,
+          name: 'Mixed batch skip action',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForRecordsBatchSize: 1,
+          config: {}
+        });
+
+        expect(preProcessSpy).toHaveBeenCalledTimes(2);
+        expect(result).toEqual({
+          type: ResultTypes.RESULTS,
+          data: {
+            results: [{ recordRef: expectedSkippedId, disp: expectedSkippedId, status: 'SKIPPED', message: 'Skipped by preAction' }],
+            message: 'Visible'
+          }
+        });
+        expect(showResultSpy).toHaveBeenCalledTimes(1);
+        expect(showResultSpy).toHaveBeenCalledWith(result, expect.any(Object));
+        expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.RESULTS);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.message).toBe('Visible');
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.results).toEqual([
+          expect.objectContaining({ nodeRef: expectedSkippedId, message: 'Skipped by preAction' })
+        ]);
+      }
+    );
+
+    it.each([
+      ['MSG then ERROR', true],
+      ['ERROR then MSG', false]
+    ])('execForRecords (byBatch) mixed MSG + error (%s) preserves both ERROR row and message', async (_label, msgFirst) => {
+      jest.spyOn(Records.get('emodel/doc@1'), 'load').mockResolvedValue('Doc 1');
+      jest.spyOn(Records.get('emodel/doc@2'), 'load').mockResolvedValue('Doc 2');
+
+      currentHandlerImpl = async records => {
+        const isErrorChunk = msgFirst ? records[0].id === 'emodel/doc@2' : records[0].id === 'emodel/doc@1';
+
+        if (isErrorChunk) {
+          return { error: 'Chunk failure' };
+        }
+
+        return { type: 'MESSAGE', data: { message: 'Visible' } };
+      };
+
+      const expectedErrorId = msgFirst ? 'emodel/doc@2' : 'emodel/doc@1';
+      const result = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+        id: `msg-batch-err-${msgFirst}`,
+        name: 'Mixed batch error action',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 1,
+        config: {}
+      });
+
+      expect(result).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ nodeRef: expectedErrorId, status: 'ERROR', message: 'Chunk failure' }],
+          message: 'Visible'
+        }
+      });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.RESULTS);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.message).toBe('Visible');
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.results).toEqual([
+        expect.objectContaining({ nodeRef: expectedErrorId, message: 'Chunk failure' })
+      ]);
+    });
+
+    it.each([
+      ['plain MSG then status MSG', true, 'Plain note\nOK: Exported'],
+      ['status MSG then plain MSG', false, 'OK: Exported\nPlain note']
+    ])(
+      'execForRecords (byBatch) mixed MSG without status + MSG with status (%s) preserves both text and status',
+      async (_label, plainFirst, expectedMessage) => {
+        currentHandlerImpl = async records => {
+          const isPlainChunk = plainFirst ? records[0].id === 'emodel/doc@1' : records[0].id === 'emodel/doc@2';
+
+          if (isPlainChunk) {
+            return { type: 'MESSAGE', data: { message: 'Plain note' } };
+          }
+
+          return { type: ResultTypes.MSG, data: { status: 'OK', message: 'Exported' } };
+        };
+
+        const result = await recordActions.execForRecords(['emodel/doc@1', 'emodel/doc@2'], {
+          id: `msg-batch-status-${plainFirst}`,
+          name: 'Mixed msg status action',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForRecordsBatchSize: 1,
+          config: {}
+        });
+
+        expect(result).toEqual({
+          type: ResultTypes.MSG,
+          data: { message: expectedMessage }
+        });
+        expect(result.data.status).toBeUndefined();
+        expect(showResultSpy).toHaveBeenCalledTimes(1);
+        expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.MSG);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.data).toEqual({ message: expectedMessage });
+      }
+    );
+
+    it('execForRecords (byBatch) preserves partial preActionModule results from every chunk alongside MSG', async () => {
+      jest.spyOn(recordActions.constructor, '_preProcessAction').mockImplementation(async ({ records }) => {
+        const firstId = records[0].id;
+        return {
+          preProcessed: true,
+          configMerged: false,
+          hasError: false,
+          results: [{ recordRef: firstId, disp: firstId, status: 'SKIPPED', message: `Skipped ${firstId}` }],
+          preProcessedRecords: [firstId]
+        };
+      });
+
+      let chunkCall = 0;
+      currentHandlerImpl = async () => {
+        chunkCall += 1;
+        return { type: 'MESSAGE', data: { message: `M${chunkCall}` } };
+      };
+
+      const result = await recordActions.execForRecords(['x@1', 'x@2', 'x@3', 'x@4'], {
+        id: 'msg-by-batch-partial-pre',
+        name: 'Partial preAction batch action',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 2,
+        config: {}
+      });
+
+      expect(result).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [
+            { recordRef: 'x@1', disp: 'x@1', status: 'SKIPPED', message: 'Skipped x@1' },
+            { recordRef: 'x@3', disp: 'x@3', status: 'SKIPPED', message: 'Skipped x@3' }
+          ],
+          message: 'M1\nM2'
+        }
+      });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(result, expect.any(Object));
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      const dialogBody = showCustomDialogSpy.mock.calls[0][0].body;
+      expect(dialogBody.props.type).toBe(ResultTypes.RESULTS);
+      expect(dialogBody.props.data.message).toBe('M1\nM2');
+      expect(dialogBody.props.data.results).toEqual([
+        expect.objectContaining({ nodeRef: 'x@1', message: 'Skipped x@1' }),
+        expect.objectContaining({ nodeRef: 'x@3', message: 'Skipped x@3' })
+      ]);
+    });
+
+    it('execForRecords (byBatch) does not drop earlier chunk partial preActionModule results when a later chunk returns empty results', async () => {
+      jest.spyOn(recordActions.constructor, '_preProcessAction').mockImplementation(async ({ records }) => {
+        if (records[0].id === 'x@1') {
+          return {
+            preProcessed: true,
+            configMerged: false,
+            hasError: false,
+            results: [{ recordRef: 'x@1', disp: 'x@1', status: 'SKIPPED', message: 'Skipped x@1' }],
+            preProcessedRecords: ['x@1']
+          };
+        }
+
+        return {
+          preProcessed: true,
+          configMerged: false,
+          hasError: false,
+          results: [],
+          preProcessedRecords: []
+        };
+      });
+
+      let chunkCall = 0;
+      currentHandlerImpl = async () => {
+        chunkCall += 1;
+        return { type: 'MESSAGE', data: { message: `M${chunkCall}` } };
+      };
+
+      const result = await recordActions.execForRecords(['x@1', 'x@2', 'x@3', 'x@4'], {
+        id: 'msg-by-batch-partial-pre-empty-second',
+        name: 'Partial preAction empty second chunk action',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 2,
+        config: {}
+      });
+
+      expect(result).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'x@1', disp: 'x@1', status: 'SKIPPED', message: 'Skipped x@1' }],
+          message: 'M1\nM2'
+        }
+      });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.RESULTS);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.message).toBe('M1\nM2');
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.results).toEqual([
+        expect.objectContaining({ nodeRef: 'x@1', message: 'Skipped x@1' })
+      ]);
+    });
+
+    it('execForRecords (byBatch, parallel batches) accumulates partial preActionModule results across parallel workers without overwriting', async () => {
+      jest.spyOn(recordActions.constructor, '_preProcessAction').mockImplementation(async ({ records }) => {
+        const firstId = records[0].id;
+        return {
+          preProcessed: true,
+          configMerged: false,
+          hasError: false,
+          results: [{ recordRef: firstId, disp: firstId, status: 'SKIPPED', message: `Skipped ${firstId}` }],
+          preProcessedRecords: [firstId]
+        };
+      });
+
+      currentHandlerImpl = async records => ({
+        type: 'MESSAGE',
+        data: { message: `Handled ${records.map(r => r.id).join(',')}` }
+      });
+
+      // 6 records with batchSize=2 -> 3 chunks; chunk(chunks, 2) spawns 2 parallel workers ([c1, c2] and [c3])
+      const result = await recordActions.execForRecords(['x@1', 'x@2', 'x@3', 'x@4', 'x@5', 'x@6'], {
+        id: 'msg-by-batch-parallel-partial-pre',
+        name: 'Parallel partial preAction batch action',
+        type: RecordsOnlyExecutor.ACTION_ID,
+        execForRecordsBatchSize: 2,
+        execForRecordsParallelBatchesCount: 2,
+        config: {}
+      });
+
+      expect(result.type).toBe(ResultTypes.RESULTS);
+      expect(result.data.results).toHaveLength(3);
+      expect(result.data.results).toEqual(
+        expect.arrayContaining([
+          { recordRef: 'x@1', disp: 'x@1', status: 'SKIPPED', message: 'Skipped x@1' },
+          { recordRef: 'x@3', disp: 'x@3', status: 'SKIPPED', message: 'Skipped x@3' },
+          { recordRef: 'x@5', disp: 'x@5', status: 'SKIPPED', message: 'Skipped x@5' }
+        ])
+      );
+      expect(result.data.message.split('\n').sort()).toEqual(['Handled x@2', 'Handled x@4', 'Handled x@6']);
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.RESULTS);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.results).toHaveLength(3);
+    });
+
+    it('execForQuery (direct) displays ActionResultMessage in DialogManager.showCustomDialog', async () => {
+      TEST_ACTION_CONFIG.callback = () => ({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+
+      const result = await recordActions.execForQuery(
+        { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+        { ...TEST_ACTION_CONFIG, name: 'Direct query action' }
+      );
+
+      expect(result).toEqual({ type: 'MESSAGE', data: { message: 'Line 1\nLine 2' } });
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.MSG);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data).toEqual({ message: 'Line 1\nLine 2' });
+    });
+
+    it('execForQuery (execAsForRecords) collects and joins ResultTypes.MSG across pages and shows DetailActionResult instead of generic done', async () => {
+      let pageNum = 0;
+      jest.spyOn(Records, 'query').mockImplementation(async () => {
+        pageNum += 1;
+        if (pageNum === 1) {
+          return {
+            records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }],
+            totalCount: 2
+          };
+        }
+        return {
+          records: [{ id: 'emodel/doc@2', _created: '2026-01-02T00:00:00Z' }],
+          totalCount: 2
+        };
+      });
+
+      currentHandlerImpl = async records => ({
+        type: 'MESSAGE',
+        data: { message: `Page ${records[0].id}` }
+      });
+
+      const result = await recordActions.execForQuery(
+        { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+        {
+          id: 'query-msg-act',
+          name: 'Query msg action',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForRecordsBatchSize: 1,
+          execForQueryConfig: { execAsForRecords: true },
+          config: {}
+        }
+      );
+
+      expect(result).toEqual({
+        type: ResultTypes.MSG,
+        data: { message: 'Page emodel/doc@1\nPage emodel/doc@2' }
+      });
+      expect(showInfoDialogSpy.mock.calls.some(([props]) => props.title === 'success')).toBe(false);
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.MSG);
+      expect(showCustomDialogSpy.mock.calls[0][0].body.props.data).toEqual({
+        message: 'Page emodel/doc@1\nPage emodel/doc@2'
+      });
+    });
+
+    it('execForQuery (execAsForRecords) with noResultModal: true still suppresses result modal for ResultTypes.MSG', async () => {
+      jest.spyOn(Records, 'query').mockResolvedValueOnce({
+        records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }],
+        totalCount: 1
+      });
+      currentHandlerImpl = async () => ({
+        type: 'MESSAGE',
+        data: { message: 'Hidden message' }
+      });
+
+      const result = await recordActions.execForQuery(
+        { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+        {
+          id: 'query-msg-silent-act',
+          name: 'Query silent msg action',
+          type: RecordsOnlyExecutor.ACTION_ID,
+          execForRecordsBatchSize: 1,
+          execForQueryConfig: { execAsForRecords: true },
+          config: { noResultModal: true }
+        }
+      );
+
+      expect(result).toBe(false);
+      expect(showInfoDialogSpy.mock.calls.some(([props]) => props.title === 'success')).toBe(false);
+      expect(showResultSpy).not.toHaveBeenCalled();
+      expect(showCustomDialogSpy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['MSG then RESULTS', true],
+      ['RESULTS then MSG', false]
+    ])(
+      'execForQuery (execAsForRecords) mixed MSG + RESULTS across 2 pages (%s) preserves both results and message',
+      async (_label, msgFirst) => {
+        let pageNum = 0;
+        jest.spyOn(Records, 'query').mockImplementation(async () => {
+          pageNum += 1;
+          if (pageNum === 1) {
+            return {
+              records: [{ id: 'emodel/doc@1', _created: '2026-01-01T00:00:00Z' }],
+              totalCount: 2
+            };
+          }
+          return {
+            records: [{ id: 'emodel/doc@2', _created: '2026-01-02T00:00:00Z' }],
+            totalCount: 2
+          };
+        });
+
+        currentHandlerImpl = async records => {
+          const isMsgPage = msgFirst ? records[0].id === 'emodel/doc@1' : records[0].id === 'emodel/doc@2';
+
+          if (isMsgPage) {
+            return { type: 'MESSAGE', data: { message: 'Page message\nSecond line' } };
+          }
+
+          return {
+            type: ResultTypes.RESULTS,
+            data: {
+              results: [{ recordRef: records[0].id, disp: records[0].id, status: 'OK', message: 'Row ok' }]
+            }
+          };
+        };
+
+        const expectedRowId = msgFirst ? 'emodel/doc@2' : 'emodel/doc@1';
+        const result = await recordActions.execForQuery(
+          { sourceId: 'emodel/doc', language: 'predicate', query: {} },
+          {
+            id: `query-mixed-msg-results-${msgFirst}`,
+            name: 'Mixed query action',
+            type: RecordsOnlyExecutor.ACTION_ID,
+            execForRecordsBatchSize: 1,
+            execForQueryConfig: { execAsForRecords: true },
+            config: {}
+          }
+        );
+
+        expect(result).toEqual({
+          type: ResultTypes.RESULTS,
+          data: {
+            results: [{ recordRef: expectedRowId, disp: expectedRowId, status: 'OK', message: 'Row ok' }],
+            message: 'Page message\nSecond line'
+          }
+        });
+        expect(showInfoDialogSpy.mock.calls.some(([props]) => props.title === 'success')).toBe(false);
+        expect(showResultSpy).toHaveBeenCalledTimes(1);
+        expect(showResultSpy).toHaveBeenCalledWith(result, expect.any(Object));
+        expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.type).toBe(ResultTypes.RESULTS);
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.message).toBe('Page message\nSecond line');
+        expect(showCustomDialogSpy.mock.calls[0][0].body.props.data.results).toEqual([
+          expect.objectContaining({ nodeRef: expectedRowId, message: 'Row ok' })
+        ]);
+      }
+    );
+  });
 });

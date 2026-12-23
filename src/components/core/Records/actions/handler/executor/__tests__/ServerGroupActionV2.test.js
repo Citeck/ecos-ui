@@ -1,5 +1,10 @@
 import Records from '@citeck/records-core';
+
+import * as actionUtils from '../../../util/actionUtils';
+import { ResultTypes } from '../../../util/constants';
 import ServerGroupActionV2 from '../ServerGroupActionV2';
+
+import { DialogManager } from '@/components/common/dialogs';
 
 const TARGET_APP = 'emodel';
 const STOP = 'stop after save';
@@ -60,5 +65,90 @@ describe('ServerGroupActionV2 valuesParams', () => {
     const action = await execForQuery({ sourceId: 'emodel/type' }, valuesParams);
 
     expect(action.config.valuesParams).toEqual({ config: { pageSize: 1000 } });
+  });
+});
+
+describe('ServerGroupActionV2 result normalization and lifecycle', () => {
+  const ACTION_INSTANCE_ID = 'emodel/group-action@123';
+  let mockDialog;
+  let showCustomDialogSpy;
+  let notifyStartSpy;
+  let removeNotifySpy;
+  let forgetSpy;
+
+  const setupCompletedAction = rawResult => {
+    const actionStatusRec = {
+      load: jest.fn().mockResolvedValue({
+        'status?str': 'COMPLETED',
+        'result?json': rawResult,
+        'totalCount?num': 1,
+        'processedCount?num': 1
+      })
+    };
+
+    groupActionRec.save = jest.fn().mockResolvedValue(ACTION_INSTANCE_ID);
+    getSpy.mockImplementation(id => (id === ACTION_INSTANCE_ID ? actionStatusRec : groupActionRec));
+
+    return actionStatusRec;
+  };
+
+  beforeEach(() => {
+    mockDialog = { setVisible: jest.fn() };
+    showCustomDialogSpy = jest.spyOn(DialogManager, 'showCustomDialog').mockReturnValue(mockDialog);
+    notifyStartSpy = jest.spyOn(actionUtils, 'notifyStart').mockReturnValue('mock-notify-id');
+    removeNotifySpy = jest.spyOn(actionUtils, 'removeNotify').mockImplementation(() => {});
+    forgetSpy = jest.spyOn(Records, 'forget').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    showCustomDialogSpy.mockRestore();
+    notifyStartSpy.mockRestore();
+    removeNotifySpy.mockRestore();
+    forgetSpy.mockRestore();
+  });
+
+  it.each([
+    ['execForRecord', (executor, action) => executor.execForRecord({ id: 'emodel/doc@1' }, action), 'Single line message'],
+    [
+      'execForRecords',
+      (executor, action) => executor.execForRecords([{ id: 'emodel/doc@1' }, { id: 'emodel/doc@2' }], action),
+      'Line 1\nLine 2'
+    ],
+    ['execForQuery', (executor, action) => executor.execForQuery({ sourceId: 'emodel/doc' }, action), 'First line\nSecond line\nThird line']
+  ])(
+    '%s normalizes ActionResultMessage (type: "MESSAGE") to ResultTypes.MSG without mutating loaded result and cleans up dialog/notify',
+    async (_methodName, run, message) => {
+      const rawResult = { type: 'MESSAGE', data: { message } };
+      setupCompletedAction(rawResult);
+
+      const executor = new ServerGroupActionV2();
+      const result = await run(executor, { config: { targetApp: TARGET_APP } });
+
+      expect(result).toEqual({
+        type: ResultTypes.MSG,
+        data: { message }
+      });
+      expect(result).not.toBe(rawResult);
+      expect(rawResult.type).toBe('MESSAGE');
+      expect(mockDialog.setVisible).toHaveBeenCalledWith(false);
+      expect(removeNotifySpy).toHaveBeenCalledWith('mock-notify-id');
+      expect(forgetSpy).toHaveBeenCalledWith(ACTION_INSTANCE_ID);
+    }
+  );
+
+  it.each([
+    ['LINK', ResultTypes.LINK, { url: '/content?ref=1' }],
+    ['RESULTS', ResultTypes.RESULTS, { results: [{ status: 'OK', message: 'Done' }] }],
+    ['ERROR', ResultTypes.ERROR, { message: 'Failed' }],
+    ['INFO', ResultTypes.INFO, 'Info text']
+  ])('normalizes backend result type %s to %s without mutating raw result', async (rawType, expectedType, data) => {
+    const rawResult = { type: rawType, data };
+    setupCompletedAction(rawResult);
+
+    const result = await new ServerGroupActionV2().execForRecord({ id: 'emodel/doc@1' }, { config: { targetApp: TARGET_APP } });
+
+    expect(result).toEqual({ type: expectedType, data });
+    expect(result).not.toBe(rawResult);
+    expect(rawResult.type).toBe(rawType);
   });
 });

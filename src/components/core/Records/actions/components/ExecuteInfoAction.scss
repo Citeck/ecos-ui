@@ -1,0 +1,14 @@
+.ecos-execute-info-action {
+  &__message {
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    max-height: calc(100vh - 200px);
+    overflow-y: auto;
+    margin-bottom: 0;
+
+    &_with-grid {
+      margin-bottom: 12px;
+      max-height: 30vh;
+    }
+  }
+}

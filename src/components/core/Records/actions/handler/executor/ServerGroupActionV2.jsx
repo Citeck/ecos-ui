@@ -8,7 +8,7 @@ import { t } from '@/helpers/export/util';
 import EcosProgressBar from '@/components/common/EcosProgressBar';
 import { DialogManager } from '@/components/common/dialogs';
 import { notifyStart, removeNotify } from '../../util/actionUtils';
-import { ResultTypes } from '../../util/constants';
+import { ResultTypes, normalizeResultType } from '../../util/constants';
 import ActionsExecutor from '../ActionsExecutor';
 
 const STATUS_WAITING = 'WAITING';
@@ -144,8 +144,11 @@ export default class ServerGroupActionV2 extends ActionsExecutor {
         } else {
           if (status === STATUS_COMPLETED) {
             let result = actionAtts[ATT_RESULT];
-            if (result && result.type) {
-              result.type = result.type.toLowerCase();
+            if (result && typeof result === 'object' && result.type) {
+              result = {
+                ...result,
+                type: normalizeResultType(result.type)
+              };
             }
             promiseResolve(result);
           } else {

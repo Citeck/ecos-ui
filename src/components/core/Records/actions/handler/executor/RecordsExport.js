@@ -4,7 +4,7 @@ import Records from '@citeck/records-core';
 import get from 'lodash/get';
 
 import { replacePlaceholders } from '@/components/journals/Journals/service/util';
-import { ResultTypes } from '../../util/constants';
+import { ResultTypes, normalizeResultType } from '../../util/constants';
 import ActionsExecutor from '../ActionsExecutor';
 
 import { isEcosContentUrl, setDownloadParam } from '@/helpers/urls';
@@ -141,10 +141,7 @@ export default class RecordsExportAction extends ActionsExecutor {
       if (!result) {
         throwError(Labels.NO_RESULT, newAction);
       }
-      let resultType = (result.type || '').toLowerCase();
-      if (resultType === 'message') {
-        resultType = ResultTypes.MSG;
-      }
+      const resultType = normalizeResultType(result.type || '');
       if (result.type !== resultType) {
         result = {
           ...result,
