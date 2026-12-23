@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { AGENT_STATUSES } from '../types';
 
 import { Icon } from '@/components/common';
+import AiAssistant from '@/components/common/icons/global/AiAssistant';
 import { t } from '@/helpers/export/util';
 
 const ACTIVE_AGENT_STATUSES = [
@@ -68,6 +69,9 @@ const ChatHeader = ({
   return (
     <div className="ai-assistant-chat__header">
       <div className="ai-assistant-chat__header-left">
+        <span className="ai-assistant-chat__logo" aria-hidden="true">
+          <AiAssistant />
+        </span>
         <h3 className="ai-assistant-chat__title">{selectedAgent ? selectedAgent.name : title}</h3>
         {isAgentActive && (
           // `fa-cogs`, not `fa-robot`: the latter is Font Awesome 5 and renders blank in the 4.7
@@ -115,8 +119,10 @@ const ChatHeader = ({
             )}
           </>
         )}
+        {/* `fa-minus`, not `fa-window-minimize`: that glyph is drawn at the bottom of its box and sat
+            below the line of its neighbours. */}
         <button className="ai-assistant-chat__minimize" onClick={onMinimize} aria-label={minimizeLabel} data-tooltip={minimizeLabel}>
-          <Icon className={classNames('ai-assistant-chat__icon', 'fa', isMinimized ? 'fa-window-restore' : 'fa-window-minimize')} />
+          <Icon className={classNames('ai-assistant-chat__icon', 'fa', isMinimized ? 'fa-window-restore' : 'fa-minus')} />
         </button>
         {onToggleMaximize && !isMinimized && (
           // `fa-expand`/`fa-compress`, not `fa-window-maximize`/`fa-window-restore`: the minimize

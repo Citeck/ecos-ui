@@ -116,10 +116,26 @@
     gap: 4px;
   }
 
+  // The same mark as on the button that opens the assistant.
+  &__logo {
+    display: flex;
+    flex-shrink: 0;
+    margin-right: 4px;
+
+    svg {
+      width: 18px;
+      height: 18px;
+
+      path {
+        fill: currentColor;
+      }
+    }
+  }
+
   &__title {
     margin: 0;
     font-size: 16px;
-    font-weight: 500;
+    font-weight: 600;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -368,6 +384,161 @@
     width: 12px;
     height: 12px;
     cursor: nw-resize;
+  }
+}
+
+// COREDEV-3702: the full-screen panel of a phone. A phone held horizontally is wider than $tablet, so
+// the tablet rules reach it as well; the mode is chosen by JS (useChatViewport), not by a media query,
+// and these rules put the panel back edge to edge.
+.ai-assistant-chat.ai-assistant-chat--mobile {
+  // Follows the visible area: the on-screen keyboard slides it down the page without resizing it.
+  top: var(--chat-top, 0);
+  bottom: auto;
+  height: var(--chat-height, 100%);
+  border-radius: 0;
+  box-shadow: none;
+  // iOS draws the caret where the input was when the change began: with the panel animated into its
+  // new place the caret stayed below the field after the phone was turned.
+  transition: none;
+
+  // The side insets are only for the part of the page that lies under the camera cutout. Chrome for iOS
+  // moves the page off the cutout whatever `viewport-fit` says (checked on 159) and still reports the
+  // inset, which doubled the gap — there the page is narrower than the screen by at least as much. The
+  // strip it leaves is outside the page and takes the page's background: nothing can be drawn there.
+  // As transparent borders of the panel's blocks, so that each block's own colour reaches the edge.
+  // Never below zero: the width is stale when iOS drops the event of a turn, and the difference would
+  // squeeze the panel into a column.
+  $outside-page: max(0px, calc(var(--chat-screen-width, 100vw) - 100vw));
+  padding: 0;
+
+  > * {
+    border-left: max(0px, calc(env(safe-area-inset-left, 0px) - #{$outside-page})) solid transparent;
+    border-right: max(0px, calc(env(safe-area-inset-right, 0px) - #{$outside-page})) solid transparent;
+  }
+
+  &.minimized {
+    display: none;
+  }
+
+  // The insets belong to the blocks at the edges, so that they are painted in the blocks' own colours.
+  .ai-assistant-chat__header {
+    border-radius: 0;
+    padding-top: calc(5px + env(safe-area-inset-top, 0px));
+  }
+
+  // Like the buttons of the application header the panel covers: equal tiles, easy to hit.
+  .ai-assistant-chat__header-actions .ai-assistant-chat__minimize,
+  .ai-assistant-chat__header-actions .ai-assistant-chat__close {
+    width: 36px;
+    min-width: 36px;
+    height: 36px;
+    min-height: 36px;
+    margin: 0;
+    padding: 0;
+    border-radius: 8px;
+    background-color: var(--primary-color);
+    font-size: 16px;
+    opacity: 1;
+  }
+
+  .ai-assistant-chat__input-section {
+    border-radius: 0;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  // iOS zooms the page into a focused field with a smaller font.
+  .ai-assistant-chat__input {
+    font-size: 16px;
+    // Whole pixels: ChatInput sets the height from the rounded `scrollHeight`, and the fraction left
+    // over made a one-line field scrollable.
+    line-height: 22px;
+  }
+
+  // The keyboard covers the bottom inset; the focus means an open keyboard, see usePhonePanel.
+  .ai-assistant-chat__input-section:has(textarea:focus) {
+    padding-bottom: 0;
+  }
+
+  // A horizontal phone with the keyboard open may leave 77px: no room even for the header. It is back
+  // as soon as the keyboard is closed, which has its own button for that.
+  &.ai-assistant-chat--input-only {
+    .ai-assistant-chat__header,
+    .ai-assistant-chat__messages {
+      display: none;
+    }
+
+    // The input takes all the room there is instead of leaving a gap above the keyboard.
+    .ai-assistant-chat__input-section {
+      flex: 1;
+      min-height: 0;
+    }
+
+    .ai-assistant-chat__input-container,
+    .ai-assistant-chat__input-wrapper {
+      height: 100%;
+      box-sizing: border-box;
+    }
+
+    // Over the height ChatInput sets inline from the text.
+    .ai-assistant-chat__input {
+      height: 100% !important;
+      max-height: none;
+    }
+  }
+
+  // A horizontal phone with the keyboard open: only the header, the conversation and the input fit.
+  &.ai-assistant-chat--compact {
+    .ai-assistant-chat__header {
+      min-height: 36px;
+      padding-top: 0;
+      padding-bottom: 0;
+    }
+
+    .ai-assistant-chat__header-actions .ai-assistant-chat__minimize,
+    .ai-assistant-chat__header-actions .ai-assistant-chat__close {
+      height: 30px;
+      min-height: 30px;
+    }
+
+    .ai-assistant-chat__tabs,
+    .ai-assistant-chat__restored-notice,
+    .ai-assistant-chat__context-tags {
+      display: none;
+    }
+
+    // Its own padding would push the input over the edge once nothing of the list is left to shrink.
+    .ai-assistant-chat__messages {
+      padding-top: 0;
+      padding-bottom: 0;
+    }
+
+    .ai-assistant-chat__input-container {
+      padding-top: 6px;
+      padding-bottom: 6px;
+    }
+
+    .ai-assistant-chat__input {
+      padding-top: 8px;
+      padding-bottom: 8px;
+      min-height: 38px;
+      max-height: 60px;
+    }
+  }
+}
+
+// Set on <html> while that panel is on the screen (usePhonePanel): the page must not show through
+// around it while the phone is being turned.
+html.ai-assistant-mobile-open .page-content-root {
+  visibility: hidden;
+}
+
+// The page is painted in the header's colour, and that is what iOS puts under its status bar, right
+// above the panel's header. With the keyboard open the same colour showed behind the keyboard's
+// translucent toolbar as a stray blue bar, so while a text field has the focus it is the colour of the input block.
+html.ai-assistant-mobile-open:has(textarea:focus, input:not([type='checkbox'], [type='radio'], [type='file']):focus) {
+  &,
+  body {
+    background-color: var(--background-light, #f8f9fa);
   }
 }
 

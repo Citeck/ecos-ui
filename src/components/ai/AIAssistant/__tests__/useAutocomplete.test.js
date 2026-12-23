@@ -562,6 +562,43 @@ describe('useAutocomplete: list position relative to the input field (D-405-4)',
     window.innerWidth = originalInnerWidth;
   });
 
+  // COREDEV-3702: iOS keeps `innerHeight` with the keyboard open and shrinks the visual viewport only.
+  it('keeps the list out from under the on-screen keyboard', async () => {
+    window.innerHeight = 330;
+    Object.defineProperty(window, 'visualViewport', {
+      configurable: true,
+      value: Object.assign(new EventTarget(), { scale: 1, offsetTop: 0, height: 110 })
+    });
+
+    try {
+      const { result } = setup();
+      await typeMention(result, QUERY, fieldAt({ top: 60, bottom: 104 }));
+
+      const position = result.current.autocompletePosition;
+      expect(position.top).toBeUndefined();
+      expect(position.maxHeight).toBe(60 - GAP);
+    } finally {
+      delete window.visualViewport;
+    }
+  });
+
+  it('follows the field when the visible area slides, and closes once the field is gone', async () => {
+    const { result } = setup();
+    const field = { ...fieldAt({ top: 700, bottom: 760 }), isConnected: true };
+    await typeMention(result, QUERY, field);
+    const nextFrame = () => act(() => new Promise(resolve => requestAnimationFrame(() => resolve())));
+
+    field.getBoundingClientRect = fieldAt({ top: 400, bottom: 460 }).getBoundingClientRect;
+    window.dispatchEvent(new Event('resize'));
+    await nextFrame();
+    expect(result.current.autocompletePosition.bottom).toBe(window.innerHeight - 400 + GAP);
+
+    field.isConnected = false;
+    window.dispatchEvent(new Event('resize'));
+    await nextFrame();
+    expect(result.current.showAutocomplete).toBe(false);
+  });
+
   it('puts the list above the input field, anchored by its bottom edge (test 15)', async () => {
     const { result } = setup();
     // The field sits at the bottom edge of the window, as in the real panel.
