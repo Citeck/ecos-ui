@@ -43,7 +43,8 @@ class SetWidgets extends React.Component {
     activeLayout: PropTypes.object,
     setData: PropTypes.func,
     positionAdjustment: PropTypes.func,
-    isMobile: PropTypes.bool
+    isMobile: PropTypes.bool,
+    typeRef: PropTypes.string
   };
 
   static defaultProps = {
@@ -175,7 +176,7 @@ class SetWidgets extends React.Component {
   };
 
   renderWidgetColumns() {
-    const { activeWidgets, columns, isMobile, positionAdjustment, modelAttributes } = this.props;
+    const { activeWidgets, columns, isMobile, positionAdjustment, modelAttributes, typeRef } = this.props;
     const { draggableDestination, disabledColumns } = this.state;
     const disabledColumnsFlattened = [].concat(...disabledColumns);
 
@@ -223,7 +224,15 @@ class SetWidgets extends React.Component {
                     return (
                       <SelectedWidget
                         key={this.getWidgetKey(widget)}
-                        {...{ widget, indexWidget, indexColumn, isMobile, modelAttributes, positionAdjustment }}
+                        {...{
+                          widget,
+                          indexWidget,
+                          indexColumn,
+                          isMobile,
+                          modelAttributes,
+                          positionAdjustment,
+                          typeRef
+                        }}
                         executors={{
                           remove: () => this.handleRemoveWidget(widget, indexColumn, indexWidget),
                           edit: updWidget => this.handleEditWidget(updWidget, indexColumn, indexWidget)

@@ -26,6 +26,7 @@ import { wrapArgs } from '../../helpers/redux';
 import journalsReducer from '../../reducers/journals';
 import JournalApi from '../__mocks__/journalApi';
 import KanbanApi from '../__mocks__/kanbanApi';
+import { JournalsApi } from '@/api/journals';
 import * as journals from '../journals';
 import { t } from '../../helpers/util';
 import DialogManager from '@/components/common/dialogs/Manager';
@@ -1754,5 +1755,81 @@ describe('journals root saga > per-stateId cancellation of concurrent grid loads
     expect(store.getState().journals[tabPresetId].grid.data).toEqual([{ id: 'preset-row-1', title: 'Preset row' }]);
 
     rootTask.cancel();
+  });
+});
+
+describe('sagaUpdateJournalWidgetsConfig', () => {
+  const w = wrapArgs(stateId);
+  const getConfigWidgets = jest.fn();
+  // Every change makes a new state object: the selectors are memoized by reference.
+  const run = (store, payload) =>
+    runSaga(
+      {
+        dispatch: ({ payload: { _args } }) => {
+          store.state = { journals: { [stateId]: { ...store.state.journals[stateId], widgetsConfig: { ..._args } } } };
+        },
+        getState: () => store.state
+      },
+      journals.sagaUpdateJournalWidgetsConfig,
+      { w, api: { journals: { getConfigWidgets } }, stateId },
+      { payload }
+    ).done;
+  const createState = () => ({
+    state: { journals: { [stateId]: { journalConfig: { id: 'issues' }, widgetsConfig: { a: 0, b: 0 } } } }
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('builds the second change on top of the first one, whose response has not arrived yet', async () => {
+    const save = jest.spyOn(JournalsApi, 'saveConfigWidgets').mockResolvedValue();
+    const store = createState();
+
+    await Promise.all([run(store, { a: 1 }), run(store, { b: 1 })]);
+
+    expect(save.mock.calls.map(([{ config }]) => config)).toEqual([
+      { a: 1, b: 0 },
+      { a: 1, b: 1 }
+    ]);
+  });
+
+  it('returns the previous config and reports when the save is refused', async () => {
+    jest.spyOn(JournalsApi, 'saveConfigWidgets').mockRejectedValue(new Error('denied'));
+    const store = createState();
+
+    await run(store, { a: 1 });
+
+    expect(store.state.journals[stateId].widgetsConfig).toEqual({ a: 0, b: 0 });
+    expect(NotificationManager.error).toHaveBeenCalledWith(t('journals.widgets-preview.save-error'));
+  });
+
+  it('returns to what the server holds when two saves in a row are refused', async () => {
+    jest.spyOn(JournalsApi, 'saveConfigWidgets').mockRejectedValue(new Error('denied'));
+    const store = createState();
+
+    await Promise.all([run(store, { a: 1 }), run(store, { b: 1 })]);
+
+    expect(store.state.journals[stateId].widgetsConfig).toEqual({ a: 0, b: 0 });
+  });
+
+  it('does not replace a stored panel, not loaded yet, with the default set', async () => {
+    const save = jest.spyOn(JournalsApi, 'saveConfigWidgets').mockResolvedValue();
+    const stored = { widgets: [[{ name: 'properties' }]] };
+    const store = createState();
+    getConfigWidgets.mockResolvedValueOnce(stored);
+
+    await run(store, { widgets: [[{ name: 'doc-preview' }]] });
+
+    expect(save).not.toHaveBeenCalled();
+    expect(store.state.journals[stateId].widgetsConfig).toEqual(stored);
+  });
+
+  it('saves the default set when the server has no panel', async () => {
+    const save = jest.spyOn(JournalsApi, 'saveConfigWidgets').mockResolvedValue();
+    const widgets = [[{ name: 'doc-preview' }]];
+    getConfigWidgets.mockResolvedValueOnce(null);
+
+    await run(createState(), { widgets });
+
+    expect(save.mock.calls[0][0].config.widgets).toEqual(widgets);
   });
 });

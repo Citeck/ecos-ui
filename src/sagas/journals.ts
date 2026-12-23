@@ -2040,19 +2040,64 @@ export function* sagaGetJournalWidgetsConfig(
   }
 }
 
+type WidgetsConfigState = IJournalState['widgetsConfig'];
+
+/** Unfinished saves of the panels by journal: how many and what the server is known to hold. */
+const widgetsSaves = new Map<string, { count: number; confirmed: WidgetsConfigState }>();
+
 export function* sagaUpdateJournalWidgetsConfig(
-  { w, stateId }: IJournalsExtraArgumentsStore,
+  { w, api, stateId }: IJournalsExtraArgumentsStore,
   { payload }: UnwrapArgsType<ReturnType<typeof updateJournalWidgetsConfig>>
 ) {
+  let applied: WidgetsConfigState | undefined;
+
   try {
     const { id: journalId } = yield select(selectJournalConfig, stateId);
-    const widgetsConfig: IJournalState['widgetsConfig'] = yield select(selectWidgetsConfig, stateId);
+    const widgetsConfig: WidgetsConfigState = yield select(selectWidgetsConfig, stateId);
+
+    // Without a config the panel shows the default set, but it looks the same while the config is still
+    // loading or has failed to load: saving the default set then would wipe the real panel.
+    if (payload?.widgets && !widgetsConfig?.widgets) {
+      const stored: WidgetsConfigState | null = yield call(api.journals.getConfigWidgets, journalId);
+
+      if (stored?.widgets) {
+        yield put(setJournalWidgetsConfig(w(stored)));
+        NotificationManager.error(t('journals.widgets-preview.save-error'));
+        return;
+      }
+    }
 
     const config = { ...widgetsConfig, ...payload };
-    yield call(JournalsApi.saveConfigWidgets, { config, journalId });
+    const saves = widgetsSaves.get(stateId) || { count: 0, confirmed: widgetsConfig };
 
-    yield put(setJournalWidgetsConfig(w(config)));
+    saves.count++;
+    widgetsSaves.set(stateId, saves);
+
+    try {
+      // The whole panel is saved at once, so the store is updated first: a second change made before the
+      // response arrives has to be built on top of this one and not on top of the previous state.
+      yield put(setJournalWidgetsConfig(w(config)));
+      applied = yield select(selectWidgetsConfig, stateId);
+      yield call(JournalsApi.saveConfigWidgets, { config, journalId });
+      saves.confirmed = config;
+    } catch (e) {
+      const current: WidgetsConfigState = yield select(selectWidgetsConfig, stateId);
+
+      // Not when a later change is already on screen: its own save decides what stays there.
+      if (current === applied) {
+        yield put(setJournalWidgetsConfig(w(saves.confirmed)));
+      }
+
+      throw e;
+    } finally {
+      saves.count--;
+
+      if (!saves.count) {
+        widgetsSaves.delete(stateId);
+      }
+    }
   } catch (e) {
+    NotificationManager.error(t('journals.widgets-preview.save-error'));
     console.error('[journals sagaUpdateJournalWidgetsConfig saga error', e);
   }
 }

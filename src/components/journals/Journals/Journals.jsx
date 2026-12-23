@@ -42,7 +42,9 @@ import { checkHierarchyEnabled } from '@/actions/hierarchy';
 import { execJournalAction, fetchBreadcrumbs, reloadGrid, setUrl, toggleViewMode } from '@/actions/journals';
 import { getBoardList } from '@/actions/kanban';
 import { updateTab } from '@/actions/pageTabs';
-import JournalsPreviewWidgets from '@/components/journals/Journals/JournalsPreviewWidgets/JournalsPreviewWidgets';
+import JournalsPreviewWidgets, {
+  isSameWidgetsComposition
+} from '@/components/journals/Journals/JournalsPreviewWidgets/JournalsPreviewWidgets';
 import { ResizeBoxes } from '@/components/common';
 import { Well } from '@/components/common/form';
 import { pagesStore } from '@/helpers/indexedDB';
@@ -247,7 +249,7 @@ class Journals extends React.Component {
 
     if (
       get(prevProps, ['urlParams', JUP.VIEW_WIDGET_PREVIEW]) !== get(this.props, ['urlParams', JUP.VIEW_WIDGET_PREVIEW]) ||
-      !isEqual(prevProps.widgetsConfig, widgetsConfig)
+      !isSameWidgetsComposition(prevProps.widgetsConfig, widgetsConfig)
     ) {
       this.setState({ recordId: null });
     }

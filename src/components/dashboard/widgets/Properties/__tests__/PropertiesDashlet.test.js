@@ -1,7 +1,6 @@
 import { render } from '@testing-library/react';
 import React from 'react';
 
-
 /**
  * PropertiesDashlet is a complex connected component with many dependencies.
  * Instead of rendering the full component tree, we test the key behaviors
@@ -10,6 +9,19 @@ import React from 'react';
  */
 
 describe('PropertiesDashlet', () => {
+  it('reloads, and does not crash, when the first settings are saved into a widget that had none', () => {
+    const PropertiesDashlet = require('../PropertiesDashlet').default;
+    const props = { record: 'app/rec@1', id: 'w1', tabId: 't1' };
+    const instance = new PropertiesDashlet({ ...props, config: { formId: 'uiserv/form@a' } });
+    instance.reload = jest.fn();
+
+    instance.componentDidUpdate(props, instance.state);
+    expect(instance.reload).toHaveBeenCalledTimes(1);
+
+    instance.componentDidUpdate(instance.props, instance.state);
+    expect(instance.reload).toHaveBeenCalledTimes(1);
+  });
+
   describe('submitForm', () => {
     const PropertiesDashlet = require('../PropertiesDashlet').default;
 

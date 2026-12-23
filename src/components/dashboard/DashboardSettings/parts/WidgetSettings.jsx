@@ -49,7 +49,7 @@ export const openWidgetSettings = props => {
 let loadedWidgetSettings = {};
 
 const SettingsBody = props => {
-  const { widget, executors, modelAttributes, hideModal } = props;
+  const { widget, executors, modelAttributes, hideModal, typeRef } = props;
 
   const propertiesOptions = get(widget, 'props.view.options', []);
   const _columns = DisplayElementService.getModelAttributesLikeColumns(modelAttributes);
@@ -60,6 +60,9 @@ const SettingsBody = props => {
   const [individualSettings, setIndividualSettings] = useState(get(widget, ['props', 'config', CONFIG_VERSION], {}));
   const [collapsed, setCollapsed] = useState(get(widget, 'props.config.collapsed'));
   const [formMode, setFormMode] = useState(get(widget, 'props.config.formMode', get(widget, 'props.view.default')));
+
+  // Settings that live in the root of `config` and not under CONFIG_VERSION, e.g. the form of `properties`.
+  const [rootSettings, setRootSettings] = useState({});
 
   const onGoJournal = () => {
     DialogManager.hideAllDialogs();
@@ -79,6 +82,7 @@ const SettingsBody = props => {
     set(updWidget, 'props.config.version', CONFIG_VERSION);
     set(updWidget, 'props.config.collapsed', collapsed);
     set(updWidget, 'props.config.formMode', formMode);
+    Object.assign(updWidget.props.config, rootSettings);
 
     executors.edit(updWidget);
     hideModal();
@@ -143,7 +147,13 @@ const SettingsBody = props => {
 
       <Suspense fallback={<Loader type="points" />}>
         <div className="mt-3">
-          <IndividualWidgetSettings widget={individualSettings} onChange={setIndividualSettings} />
+          <IndividualWidgetSettings
+            widget={individualSettings}
+            onChange={setIndividualSettings}
+            typeRef={typeRef}
+            config={{ ...get(widget, 'props.config'), ...rootSettings }}
+            onChangeConfig={changes => setRootSettings(prev => ({ ...prev, ...changes }))}
+          />
         </div>
       </Suspense>
 

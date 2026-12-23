@@ -192,27 +192,42 @@ export class JournalsApi extends RecordService implements IJournalsApi {
     );
   };
 
+  private static widgetsSaving: Promise<unknown> = Promise.resolve();
+
+  /**
+   * The saves go one after another: each carries the whole panel, so an earlier one must not reach the
+   * server after a later one. The record is filled inside the queue, because `Records.get` returns the same
+   * cached instance every time and a finished save resets it, together with whatever was set meanwhile.
+   */
   static saveConfigWidgets = ({ config, journalId = '' }: { journalId: string; config?: NonNullable<unknown> }): Promise<void> => {
-    const record = Records.get(`${SourcesId.DASHBOARD}@`);
     const recordRef = journalId.includes('@') ? journalId : `${SourcesId.JOURNAL}@${journalId}`;
+    const workspace = getEnabledWorkspaces() ? getWorkspaceId() : null;
 
-    if (config) {
-      record.att('config?json', config);
-    }
+    const saving = JournalsApi.widgetsSaving.then(() => {
+      const record = Records.get(`${SourcesId.DASHBOARD}@`);
 
-    record.att('authority?str', ROOT_GROUP_NAME);
+      if (config) {
+        record.att('config?json', config);
+      }
 
-    if (recordRef) {
-      record.att('appliedToRef?str', recordRef);
-    }
+      record.att('authority?str', ROOT_GROUP_NAME);
 
-    record.att('scope', 'journal');
+      if (recordRef) {
+        record.att('appliedToRef?str', recordRef);
+      }
 
-    if (getEnabledWorkspaces()) {
-      record.att('workspace', getWorkspaceId());
-    }
+      record.att('scope', 'journal');
 
-    return record.save();
+      if (workspace) {
+        record.att('workspace', workspace);
+      }
+
+      return record.save();
+    });
+
+    JournalsApi.widgetsSaving = saving.catch(() => undefined);
+
+    return saving;
   };
 
   getConfigWidgets = (journalId = '') => {

@@ -1,25 +1,22 @@
 import get from 'lodash/get';
+import isEqual from 'lodash/isEqual';
 import PropTypes from 'prop-types';
 import React from 'react';
 import { connect } from 'react-redux';
 
 import { getFormList } from '@/actions/properties';
 import { t } from '@/helpers/util';
-import { InfoText } from '@/components/common';
-import { Btn, IcoBtn } from '@/components/common/btns';
-import { Caption, Checkbox, Dropdown } from '@/components/common/form';
+import { Btn } from '@/components/common/btns';
+import { Caption } from '@/components/common/form';
+
+import FormSettings from './FormSettings';
 
 import './style.scss';
 
 const Labels = {
   SETTINGS_TITLE: 'properties-widget.settings.title',
   SETTINGS_BTN_CANCEL: 'properties-widget.settings.btn.cancel',
-  SETTINGS_BTN_SAVE: 'properties-widget.settings.btn.save',
-  DISPLAYED_PROPERTIES: 'properties-widget.settings.displayed-properties',
-  DEFAULT_FORM: 'properties-widget.settings.default-form',
-  FORM_NOT_EXISTED: 'properties-widget.settings.form-not-existed-in-list',
-  CHECKBOX_LABEL_1: 'properties-widget.settings.title-as-form-name',
-  CHECKBOX_SHOW_VALIDATION_IN_VIEW_MODE: 'properties-widget.settings.show-validation-in-view-mode'
+  SETTINGS_BTN_SAVE: 'properties-widget.settings.btn.save'
 };
 
 class PropertiesSettings extends React.Component {
@@ -38,11 +35,7 @@ class PropertiesSettings extends React.Component {
   constructor(props) {
     super(props);
 
-    this.state = {
-      formId: get(props, 'config.formId', null),
-      titleAsFormName: get(props, 'config.titleAsFormName', false),
-      showValidationInViewMode: Boolean(get(props, 'config.showValidationInViewMode', false))
-    };
+    this.state = this.getSettings(props);
   }
 
   componentDidMount() {
@@ -51,24 +44,25 @@ class PropertiesSettings extends React.Component {
     this.props.getFormList({ stateId, record });
   }
 
-  componentDidUpdate(prevProps, prevState, snapshot) {
-    const formId = get(this.props, 'config.formId');
+  componentDidUpdate(prevProps) {
+    const settings = this.getSettings(this.props);
 
-    if (get(prevProps, 'config.formId') !== formId && this.state.formId !== formId) {
-      return { formId };
+    // The same settings can be changed from outside, in the dialog of the panel.
+    if (!isEqual(this.getSettings(prevProps), settings)) {
+      this.setState(settings);
     }
   }
 
-  onChangeForm = form => {
-    this.setState({ formId: form.id || null });
-  };
+  getSettings({ config }) {
+    return {
+      formId: get(config, 'formId') || null,
+      titleAsFormName: Boolean(get(config, 'titleAsFormName')),
+      showValidationInViewMode: Boolean(get(config, 'showValidationInViewMode'))
+    };
+  }
 
-  onChangeTitle = field => {
-    this.setState({ titleAsFormName: field.checked });
-  };
-
-  onChangeShowValidationInViewMode = field => {
-    this.setState({ showValidationInViewMode: field.checked });
+  onChange = changes => {
+    this.setState(changes);
   };
 
   onCancel = () => {
@@ -83,12 +77,6 @@ class PropertiesSettings extends React.Component {
 
   render() {
     const { forms, isLoading } = this.props;
-    const { formId, titleAsFormName, showValidationInViewMode } = this.state;
-    const arrForms = forms.slice();
-
-    arrForms.unshift({ id: null, title: t(Labels.DEFAULT_FORM) });
-
-    const isExist = arrForms.find(form => form.id === formId);
 
     return (
       <div className="ecos-properties-settings">
@@ -96,37 +84,7 @@ class PropertiesSettings extends React.Component {
           {t(Labels.SETTINGS_TITLE)}
         </Caption>
         <div className="ecos-properties-settings__block">
-          <div className="ecos-properties-settings__subtitle">{t(Labels.DISPLAYED_PROPERTIES)}</div>
-          <div className="ecos-properties-settings__form-list">
-            <Dropdown
-              source={arrForms}
-              value={formId}
-              valueField={'id'}
-              titleField={'title'}
-              onChange={this.onChangeForm}
-              hideSelected
-              hasEmpty
-              className="ecos-properties-settings__form-list-dropdown"
-              toggleClassName="ecos-properties-settings__form-list-toggle"
-              full
-            >
-              <IcoBtn invert icon="icon-small-down" className="ecos-properties-settings__form-list-btn" loading={isLoading} />
-            </Dropdown>
-          </div>
-          {!isLoading && !isExist && (
-            <InfoText text={t(Labels.FORM_NOT_EXISTED)} type="warn" noIndents className="ecos-properties-settings__msg" />
-          )}
-
-          <div className="ecos-properties-settings__checkbox-block">
-            <Checkbox checked={titleAsFormName} onChange={this.onChangeTitle} className="ecos-checkbox_flex">
-              {t(Labels.CHECKBOX_LABEL_1)}
-            </Checkbox>
-          </div>
-          <div className="ecos-properties-settings__checkbox-block">
-            <Checkbox checked={showValidationInViewMode} onChange={this.onChangeShowValidationInViewMode} className="ecos-checkbox_flex">
-              {t(Labels.CHECKBOX_SHOW_VALIDATION_IN_VIEW_MODE)}
-            </Checkbox>
-          </div>
+          <FormSettings forms={forms} isLoading={isLoading} value={this.state} onChange={this.onChange} />
         </div>
         <div className="ecos-properties-settings__buttons">
           <Btn className="ecos-btn_hover_light-blue" onClick={this.onCancel}>
