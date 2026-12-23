@@ -33,6 +33,7 @@ $transition-duration: 0.2s;
 
   &__new {
     height: calc(100vh - 52px);
+    height: calc(100dvh - 52px);
 
     .workspace-preview div {
       margin: 0;
@@ -656,7 +657,7 @@ $transition-duration: 0.2s;
 
     .ecos-sidebar-toggle {
       svg {
-        transform: rotate(180deg)
+        transform: rotate(180deg);
       }
     }
   }
@@ -689,7 +690,7 @@ $transition-duration: 0.2s;
 
     &_expanded {
       width: 100%;
-      height: calc(100lvh - 52px);
+      height: calc(100dvh - 52px);
     }
 
     &_collapsed {
