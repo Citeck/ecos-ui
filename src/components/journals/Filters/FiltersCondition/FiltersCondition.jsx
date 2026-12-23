@@ -1,5 +1,4 @@
 import classNames from 'classnames';
-import debounce from 'lodash/debounce';
 import isEqual from 'lodash/isEqual';
 import React, { Component } from 'react';
 
@@ -22,19 +21,14 @@ export default class FiltersCondition extends Component {
     }
   }
 
-  componentWillUnmount() {
-    this.saveData.cancel();
-  }
-
   handleClick = () => {
     const { index, onClick } = this.props;
     const condition = this.getCondition(true);
 
     this.setState({ condition });
-    this.saveData(() => onClick({ condition: condition.value, index }));
+    // At once: a form saved right after the click must already have the new condition.
+    onClick({ condition: condition.value, index });
   };
-
-  saveData = debounce(callback => callback(), 450);
 
   getInitCondition = (props = this.props) => {
     return (props.conditions || []).find(c => Boolean() !== (c.value === props.condition)) || {};

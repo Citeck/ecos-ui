@@ -318,3 +318,18 @@ describe('Dashboard Service', () => {
     });
   });
 });
+
+describe('DashboardService.mergeWidgetProps', () => {
+  const props = { id: 'tasks', config: { settings: { format: 'a' }, widgetDisplayCondition: { t: 'or', val: [] } } };
+
+  it('keeps the display condition when a widget sends only its own settings', () => {
+    expect(DashboardService.mergeWidgetProps(props, { config: { settings: { format: 'b' } } })).toEqual({
+      id: 'tasks',
+      config: { settings: { format: 'b' }, widgetDisplayCondition: { t: 'or', val: [] } }
+    });
+  });
+
+  it('does not bring back the other settings a widget has dropped', () => {
+    expect(DashboardService.mergeWidgetProps({ config: { a: 1 } }, { config: { b: 2 } })).toEqual({ config: { b: 2 } });
+  });
+});

@@ -12,6 +12,7 @@ import EmptyWidgetsIcon from './icons/EmptyWidgetsIcon';
 import WidgetsNotSettingsIcon from './icons/WidgetsNotSettingsIcon';
 
 import { getJournalWidgetsConfig, updateJournalWidgetsConfig } from '@/actions/journals';
+import { DashboardApi } from '@/api/dashboard';
 import { WidgetErrorBoundary } from '@/components/dashboard/WidgetErrorBoundary';
 import { Loader } from '@/components/common';
 import { Btn } from '@/components/common/btns';
@@ -41,8 +42,9 @@ interface SagaProps {
 }
 
 interface JournalsPreviewWidgetsState {
-  isUpdate: boolean;
-  clear: boolean;
+  /** Results of the display conditions, by the serialized condition, and the record they were checked for. */
+  checkedRecordId?: string;
+  conditionResults: Record<string, boolean>;
 }
 
 type JournalsPreviewWidgetsProps = ComponentProps & SagaProps;
@@ -68,6 +70,16 @@ export type WidgetsConfigType = {
 const getPanelWidgets = (config?: WidgetsConfigType | null): WidgetOfConfigType[] =>
   config?.widgets?.[0] || DEFAULT_TABLE_WIDGETS.map(name => ({ name, label: get(Components.components, [name, 'label']) }));
 
+const getDisplayCondition = (widget: WidgetOfConfigType): unknown => get(widget, 'props.config.widgetDisplayCondition');
+
+/** Different display conditions of the panel, by their serialized form. */
+const getDisplayConditions = (config?: WidgetsConfigType | null): Record<string, unknown> =>
+  getPanelWidgets(config).reduce((conditions: Record<string, unknown>, widget) => {
+    const condition = getDisplayCondition(widget);
+
+    return condition ? { ...conditions, [JSON.stringify(condition)]: condition } : conditions;
+  }, {});
+
 /** Whether two configs show the same widgets in the same places, whatever the settings of each widget are. */
 export const isSameWidgetsComposition = (a?: WidgetsConfigType | null, b?: WidgetsConfigType | null): boolean => {
   const getComposition = (config?: WidgetsConfigType | null) => ({
@@ -82,6 +94,7 @@ const Labels = {
   WIDGET_ERROR_TITLE: 'page-error-widget-loading.title',
   WIDGET_ERROR_MSG: 'page.error-loading.message',
   WIDGETS_NO_DATA: 'journals.widgets-preview.nodata',
+  WIDGETS_HIDDEN: 'journals.widgets-preview.hidden-by-condition',
   EMPTY_WIDGETS: 'dashboard-settings.layout.empty-layout',
   SETTING: 'web-page-widget.btn.settings'
 };
@@ -114,6 +127,10 @@ const mapDispatchToProps = (
 class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends JournalsPreviewWidgetsState> extends Component<P, S> {
   private loadedWidgets: WidgetsLoadType = {};
 
+  private dashboardApi = new DashboardApi();
+
+  state = { conditionResults: {} } as unknown as S;
+
   componentDidMount() {
     const urlParams = new URLSearchParams(window.location.search);
     const journalId = urlParams.get('journalId');
@@ -121,7 +138,69 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
     if (journalId && get(this.props, 'stateId', '').includes(journalId)) {
       this.props.getJournalWidgetsConfig(journalId);
     }
+
+    this.checkDisplayConditions();
   }
+
+  componentDidUpdate(prevProps: P) {
+    const { recordId, config } = this.props;
+
+    if (prevProps.recordId !== recordId) {
+      // The record may have changed by the time its row is selected again, so its old results are of no use.
+      this.setState({ checkedRecordId: undefined });
+    }
+
+    if (
+      prevProps.recordId !== recordId ||
+      (prevProps.config !== config && !isEqual(getDisplayConditions(prevProps.config), getDisplayConditions(config)))
+    ) {
+      this.checkDisplayConditions();
+    }
+  }
+
+  lastCheckId = 0;
+
+  checkDisplayConditions = async () => {
+    const { recordId, config } = this.props;
+    const checkId = ++this.lastCheckId;
+    const conditions = getDisplayConditions(config);
+
+    if (!recordId || !Object.keys(conditions).length) {
+      return;
+    }
+
+    const results = (await this.dashboardApi.getDisplayElementsByCondition(conditions, { recordRef: recordId })) as Record<string, boolean>;
+
+    // Another row, or the same one again, may have been selected while the request was running.
+    if (checkId !== this.lastCheckId) {
+      return;
+    }
+
+    this.setState(({ checkedRecordId, conditionResults }) => ({
+      checkedRecordId: recordId,
+      conditionResults: checkedRecordId === recordId ? { ...conditionResults, ...results } : results
+    }));
+  };
+
+  /** `undefined` - the condition has not been checked for the selected record yet. */
+  getIsVisible = (widget: WidgetOfConfigType, isStaticPreviewWidget?: boolean): boolean | undefined => {
+    const { recordId } = this.props;
+    const { checkedRecordId, conditionResults } = this.state;
+    const condition = getDisplayCondition(widget);
+
+    if (!condition) {
+      return true;
+    }
+
+    const result = conditionResults[JSON.stringify(condition)];
+
+    // Such a widget is shown without a record and outlives a change of the row, so it keeps its place until the answer comes.
+    if (isStaticPreviewWidget) {
+      return !recordId || result !== false;
+    }
+
+    return checkedRecordId === recordId ? result : undefined;
+  };
 
   // Addressed by position: `id` is optional and may repeat, so it cannot tell which widget is being saved.
   handleSaveWidget = (index: number, data: WidgetOfConfigType['props'], callback?: () => void) => {
@@ -144,7 +223,8 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
     const components: React.ReactNode[] = [];
     const usedKeys: Record<string, number> = {};
 
-    getPanelWidgets(this.props.config).forEach(({ name, props: settings, ...widgetProps }, index) => {
+    getPanelWidgets(this.props.config).forEach((widget, index) => {
+      const { name, props: settings, ...widgetProps } = widget;
       let Widget = this.loadedWidgets[name];
 
       const props = {
@@ -179,7 +259,7 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
         this.loadedWidgets[name] = Widget;
       }
 
-      if (isStaticPreviewWidget || recordId) {
+      if ((isStaticPreviewWidget || recordId) && this.getIsVisible(widget, isStaticPreviewWidget)) {
         if (isStaticPreviewWidget) {
           components.unshift(
             <WidgetErrorBoundary key={key} title={t(Labels.WIDGET_ERROR_TITLE)} message={t(Labels.WIDGET_ERROR_MSG)}>
@@ -204,8 +284,10 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
   };
 
   render() {
-    const { className, recordId } = this.props;
+    const { className, recordId, config } = this.props;
     const components = this.getWidgets();
+    const widgets = getPanelWidgets(config);
+    const isChecking = widgets.some(widget => this.getIsVisible(widget) === undefined);
 
     return (
       <div className={classNames('ecos-journals-preview', className)}>
@@ -217,7 +299,14 @@ class JournalsPreviewWidgets<P extends JournalsPreviewWidgetsProps, S extends Jo
             </div>
           )}
 
-          {!components.length && recordId && (
+          {!components.length && recordId && widgets.length > 0 && !isChecking && (
+            <div className="ecos-journals-preview__empty-record">
+              <EmptyWidgetsIcon />
+              <span className="ecos-journals-preview__empty-record_text">{t(Labels.WIDGETS_HIDDEN)}</span>
+            </div>
+          )}
+
+          {!components.length && recordId && !widgets.length && (
             <div className="ecos-journals-preview__empty-widgets">
               <div className="ecos-journals-preview__empty-widgets-preview">
                 <WidgetsNotSettingsIcon />

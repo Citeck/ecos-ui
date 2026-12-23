@@ -117,3 +117,74 @@ describe('DashboardApi.getDashboardByRecordRef', () => {
     expect(await api.getDashboardByRecordRef(PERSON)).toEqual({ id: 'profile-dashboard' });
   });
 });
+
+describe('DashboardApi attributes and display conditions', () => {
+  const api = new DashboardApi();
+  const ATTRIBUTES = [{ id: 'summary', name: 'Summary', type: 'TEXT' }];
+  let load;
+  let consoleError;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    load = jest.fn().mockResolvedValue(ATTRIBUTES);
+    Records.get.mockReturnValue({ load });
+    consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => consoleError.mockRestore());
+
+  it.each(['emodel/type@ept-issue', 'ept-issue'])('loads the attributes of the type %s, the inherited ones included', async ref => {
+    expect(await api.getModelAttributes(ref)).toEqual(ATTRIBUTES);
+    expect(Records.get).toHaveBeenCalledWith('emodel/type@ept-issue');
+    expect(load).toHaveBeenCalledWith(expect.stringMatching(/^resolvedModel\.attributes\[]\{id,name,type,.*options:.*journalId:/));
+  });
+
+  it('has no attributes without a type or when the request fails', async () => {
+    expect(await api.getModelAttributes(undefined)).toEqual([]);
+    expect(Records.get).not.toHaveBeenCalled();
+
+    load.mockRejectedValue(new Error('no'));
+    expect(await api.getModelAttributes('ept-issue')).toEqual([]);
+  });
+
+  it('builds the links of a journal widget from the attributes of the journal', async () => {
+    load.mockResolvedValueOnce([...ATTRIBUTES, { id: 'project', name: 'Project', type: 'ASSOC' }]);
+    load.mockResolvedValueOnce({ project: 'projects' });
+
+    expect(await api.getLinkedAttributesWithJournal('ept-issue', 'issues')).toEqual([{ label: 'Project', value: 'project' }]);
+    expect(load.mock.calls[0][0]).toBe('typeRef.model.attributes[]{id,name,type}');
+    expect(Records.get.mock.calls[0][0]).toMatch(/journal@issues$/);
+  });
+
+  it('checks a list of conditions as a whole and not by the first of them', async () => {
+    const conditions = [
+      { t: 'eq', att: 'a', val: '1' },
+      { t: 'eq', att: 'b', val: '2' }
+    ];
+    Records.queryOne.mockResolvedValue(false);
+
+    expect(await DashboardApi.getIsAvailableWidget('emodel/ept-issue@1', JSON.stringify(conditions))).toBe(false);
+    expect(Records.queryOne.mock.calls[0][0].query).toEqual({
+      record: 'emodel/ept-issue@1',
+      predicate: { t: 'and', val: conditions }
+    });
+  });
+
+  it('keeps the widgets whose condition is met and those without one', async () => {
+    const widget = (id, widgetDisplayCondition) => ({ id, props: { config: { widgetDisplayCondition } } });
+    const condition = val => ({ t: 'eq', att: 'summary', val });
+    Records.queryOne.mockImplementation(({ query }) =>
+      query.predicate.val === 'fail' ? Promise.reject(new Error('no')) : Promise.resolve(query.predicate.val === 'met')
+    );
+    const widgets = [
+      { id: 'plain' },
+      widget('met', condition('met')),
+      widget('string', JSON.stringify(condition('met'))),
+      widget('not-met', condition('other')),
+      widget('failed', condition('fail')),
+      widget('broken', '{')
+    ];
+
+    expect((await api.getFilteredWidgets(widgets, { recordRef: 'r@1' })).map(({ id }) => id)).toEqual(['plain', 'met', 'string']);
+  });
+});
