@@ -14,6 +14,7 @@ import isUndefined from 'lodash/isUndefined';
 import set from 'lodash/set';
 import Tooltip from 'tooltip.js';
 
+import { refreshEmptyRequired, syncEmptyRequiredMessage } from '../../../emptyRequired';
 import { checkIsEmptyMlField, clearFormFromCache } from '../../../utils';
 import Widgets from '../../../widgets';
 
@@ -45,6 +46,8 @@ const originalEvaluate = Base.prototype.evaluate;
 const originalOnChange = Base.prototype.onChange;
 const originalClear = Base.prototype.clear;
 const originalDestroy = Base.prototype.destroy;
+const originalRedraw = Base.prototype.redraw;
+const originalSetCustomValidity = Base.prototype.setCustomValidity;
 const setPristine = Base.prototype.setPristine;
 // Methods <<<
 
@@ -460,7 +463,7 @@ Base.prototype.addInputError = function (message, dirty) {
     return;
   }
 
-  if (this.viewOnly && !this.options.showValidationInViewMode) {
+  if (this.viewOnly) {
     return;
   }
 
@@ -478,6 +481,12 @@ Base.prototype.addInputError = function (message, dirty) {
   if (dirty && this.options.highlightErrors) {
     this.addClass(this.element, 'alert alert-danger');
   }
+};
+
+// A field shows either its error or the mark of an empty required field, not both (COREDEV-603)
+Base.prototype.setCustomValidity = function (...args) {
+  originalSetCustomValidity.apply(this, args);
+  syncEmptyRequiredMessage(this);
 };
 
 // Cause: https://citeck.atlassian.net/browse/ECOSENT-832 - Add inline edit support in view mode to the ECOS forms
@@ -661,13 +670,11 @@ Base.prototype.silentSaveForm = function () {
 
       this.switchToViewOnlyMode();
 
-      if (!this.options.showValidationInViewMode) {
-        if (!this.options.saveDraft) {
-          form.showErrors('', true);
-        }
-
-        this.removeClass(this.element, 'has-error');
+      if (!this.options.saveDraft) {
+        form.showErrors('', true);
       }
+
+      this.removeClass(this.element, 'has-error');
 
       const components = flattenComponents(this.root.components);
 
@@ -807,13 +814,11 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
 
           this.switchToViewOnlyMode();
 
-          if (!this.options.showValidationInViewMode) {
-            if (!this.options.saveDraft) {
-              form.showErrors('', true);
-            }
-
-            this.removeClass(this.element, 'has-error');
+          if (!this.options.saveDraft) {
+            form.showErrors('', true);
           }
+
+          this.removeClass(this.element, 'has-error');
 
           if (isFunction(this.options.onInlineEditSave)) {
             this.options.onInlineEditSave();
@@ -1411,6 +1416,15 @@ Base.prototype.clear = function (...args) {
   }
 };
 
+// A rebuild drops the mark of an empty required field together with the old markup (COREDEV-603)
+Base.prototype.redraw = function (...args) {
+  const result = originalRedraw.apply(this, args);
+
+  refreshEmptyRequired(this.root, this);
+
+  return result;
+};
+
 Base.prototype.destroy = function (...args) {
   if (!this._isClearing) {
     this._isDestroyed = true;
@@ -1447,11 +1461,6 @@ Base.prototype.switchToViewOnlyMode = function () {
   }
 
   this.redraw();
-
-  if (this.options.showValidationInViewMode && this.root && isFunction(this.root.checkValidity)) {
-    const data = get(this.root, 'submission.data') || this.root.data;
-    this.root.checkValidity(data, true);
-  }
 
   delete this._valueBeforeEdit;
 };
