@@ -1,4 +1,5 @@
 import { SourcesId, URL } from '@citeck/constants';
+import { replace } from 'connected-react-router';
 import get from 'lodash/get';
 import isBoolean from 'lodash/isBoolean';
 import isFunction from 'lodash/isFunction';
@@ -37,6 +38,7 @@ import { setNewUIAvailableStatus, validateUserFailure, validateUserSuccess } fro
 import { detectMobileDevice, setJournalsPagination } from '@/actions/view';
 import { getWorkspaces, setBlockedCurrentWorkspace, setDefaultWorkspace } from '@/actions/workspaces';
 import { OrgStructApi } from '@/api/orgStruct';
+import { addWorkspaceToSearch, resolveLinkWorkspaceId } from '@/helpers/linkWorkspace';
 import { getWorkspaceId } from '@/helpers/urls';
 import { getCurrentUserName, getEnabledWorkspaces } from '@/helpers/util';
 import { selectWorkspaces } from '@/selectors/workspaces';
@@ -65,6 +67,21 @@ import PageTabList from '@/services/pageTabs/PageTabList';
  * module is evaluated.
  */
 export const getCurrentUserAttributes = () => omit(OrgStructApi.userAttributes, ['fullName']);
+
+/**
+ * Puts the workspace of the opened object into an address that names none (COREDEV-856).
+ *
+ * Must run before anything reads the current workspace: the menu, the tabs and the check for a
+ * blocked workspace all take it from the address, and without `ws` there they get the default one.
+ */
+function* openLinkInObjectWorkspace() {
+  const { pathname, search, hash } = window.location;
+  const workspaceId = yield call(resolveLinkWorkspaceId, pathname, search);
+
+  if (workspaceId) {
+    yield put(replace(pathname + addWorkspaceToSearch(search, workspaceId) + hash));
+  }
+}
 
 export function* initApp({ api }, { payload }) {
   try {
@@ -113,6 +130,7 @@ export function* initApp({ api }, { payload }) {
         lodashSet(window, 'Citeck.navigator.DEFAULT_WORKSPACE', defaultWorkspace || `user$${getCurrentUserName()}`);
 
         if (get(window, 'Citeck.navigator.WORKSPACES_ENABLED', false)) {
+          yield* openLinkInObjectWorkspace();
           lodashSet(window, 'Citeck.navigator.WORKSPACE', getWorkspaceId());
         }
       }
