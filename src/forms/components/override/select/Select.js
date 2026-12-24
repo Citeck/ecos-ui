@@ -4,11 +4,12 @@ import DOMPurify from 'dompurify';
 import FormIOSelectComponent from 'formiojs/components/select/Select';
 import _ from 'lodash';
 
-import { t } from '../../../../helpers/util';
+import { getMLValue, t } from '../../../../helpers/util';
 import Choices from '../../../choices';
 import Base from '../../override/base/Base';
 
 const baseAddInput = Base.prototype.addInput;
+const SERVER_DATA_SOURCES = ['url', 'resource'];
 
 export default class SelectComponent extends FormIOSelectComponent {
   static schema(...extend) {
@@ -57,8 +58,9 @@ export default class SelectComponent extends FormIOSelectComponent {
   /**
    * The label as markup: the choices.js templates, the html5 `<option>`s and the view-mode value
    * (`setupValueElement`) all render it as HTML. A data label is escaped here, once, so it shows as
-   * text everywhere; the author's `component.template` stays markup, gets the label escaped and its
-   * output sanitized, like in EcosSelect.
+   * text everywhere; server-loaded options (`url` / `resource`) skip form `this.t(...)`, and the
+   * author's `component.template` stays markup, gets the label escaped and its output sanitized
+   * without a second `this.t(...)` pass, like in EcosSelect.
    * Cause: COREDEV-546
    */
   itemTemplate(data) {
@@ -66,27 +68,40 @@ export default class SelectComponent extends FormIOSelectComponent {
       return '';
     }
 
-    let newData = _.cloneDeep(data);
+    // If they wish to show the value in read only mode, then just return the itemValue here.
+    if (this.options.readOnly && this.component.readOnlyValue) {
+      const value = this.itemValue(data);
 
-    if (data && data.label) {
-      newData.label = this.t(data.label);
-    } else {
-      newData = this.t(data);
+      return typeof value === 'string' ? _.escape(value) : value;
     }
 
-    const readOnlyValue = this.options.readOnly && this.component.readOnlyValue;
+    const isServerDataSrc = SERVER_DATA_SOURCES.includes(this.component.dataSrc);
+    const hasLabel = _.isObject(data) && !_.isNil(data.label) && data.label !== '';
+    const rawLabel = hasLabel ? data.label : data;
+    let label;
 
-    if (!this.component.template || typeof newData === 'string' || readOnlyValue) {
-      const label = super.itemTemplate(newData);
+    if (_.isObject(rawLabel)) {
+      label = getMLValue(rawLabel);
+    } else if (isServerDataSrc) {
+      label = rawLabel;
+    } else {
+      label = this.t(rawLabel);
+    }
 
+    // Perform a fast interpretation if we should not use the template.
+    if (!this.component.template || typeof data === 'string') {
       return typeof label === 'string' ? _.escape(label) : label;
     }
 
-    if (typeof newData.label === 'string') {
-      newData.label = _.escape(newData.label);
+    // The label is data and shows as text inside the author's markup; the rest of the item is sanitized.
+    const item = hasLabel ? { ...data, label: _.escape(label) } : data;
+    const template = this.interpolate(this.component.template, { item });
+
+    if (template) {
+      return DOMPurify.sanitize(template);
     }
 
-    return DOMPurify.sanitize(super.itemTemplate(newData));
+    return _.escape(JSON.stringify(data));
   }
 
   /**

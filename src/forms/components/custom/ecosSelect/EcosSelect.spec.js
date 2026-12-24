@@ -1,5 +1,7 @@
+import Records from '@citeck/records-core';
 import Formio from 'formiojs/Formio';
 import fs from 'fs';
+import i18next from 'i18next';
 import cloneDeep from 'lodash/cloneDeep';
 import path from 'path';
 
@@ -1112,5 +1114,465 @@ describe('EcosSelect edit-mode option labels (COREDEV-546)', () => {
 
     expect(component.selectInput.querySelector('img')).toBeNull();
     expect(evil.textContent).toBe(PAYLOAD);
+  });
+});
+
+describe('EcosSelect option label localization and template rendering', () => {
+  const SERVER_OPTIONS = [
+    { label: 'Change', value: 'change' },
+    { label: 'Add', value: 'add' },
+    { label: 'Remove', value: 'remove' }
+  ];
+  const PAYLOAD = '<img src=x onerror="window.__ecosSelectXss = 1">Remove';
+
+  const components = [];
+  const spies = [];
+  let formI18next;
+
+  const createFormI18next = () =>
+    new Promise((resolve, reject) => {
+      const instance = i18next.createInstance();
+
+      instance.init(
+        {
+          lng: 'ru',
+          fallbackLng: 'en',
+          resources: {
+            ru: {
+              translation: {
+                Remove: 'Удалить',
+                span: 'ПРОМЕЖУТОК',
+                'custom.option.label': 'Локализованная опция'
+              }
+            }
+          }
+        },
+        err => {
+          if (err) {
+            return reject(err);
+          }
+
+          return resolve(instance);
+        }
+      );
+    });
+
+  const trackComponent = component => {
+    components.push(component);
+    return component;
+  };
+
+  const trackSpy = spy => {
+    spies.push(spy);
+    return spy;
+  };
+
+  const createComponent = async (overrides = {}, options = {}) => {
+    const component = await Harness.testCreate(
+      EcosSelectComponent,
+      {
+        ...cloneDeep(comp1),
+        placeholder: '',
+        ...overrides
+      },
+      {
+        language: 'ru',
+        i18next: formI18next,
+        ...options
+      }
+    );
+
+    trackComponent(component);
+    component.triggerUpdate.cancel();
+
+    return component;
+  };
+
+  const flushPromises = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+
+  const expectNoInjectedMarkup = root => {
+    expect(root.querySelector('img, script')).toBeNull();
+    root.querySelectorAll('*').forEach(element => {
+      Array.from(element.attributes).forEach(attribute => expect(attribute.name).not.toMatch(/^on/i));
+    });
+  };
+
+  beforeEach(async () => {
+    document.cookie = 'alf_share_locale=ru';
+    formI18next = await createFormI18next();
+  });
+
+  afterEach(async () => {
+    await flushPromises();
+    components.forEach(component => {
+      component.triggerUpdate.cancel();
+      component.triggerRedraw.cancel();
+      component.destroy(true);
+    });
+    components.length = 0;
+    while (spies.length) {
+      spies.pop().mockRestore();
+    }
+    document.cookie = 'alf_share_locale=; expires=Thu, 01 Jan 1970 00:00:00 GMT';
+  });
+
+  describe.each([
+    ['default template', '<span>{{ item.label }}</span>'],
+    ['empty template', ''],
+    ['custom template', '<b class="custom-opt">{{ item.label }} ({{ item.value }})</b>']
+  ])('server-loaded options with %s', (_caseName, template) => {
+    const expectedText = (label, value) => (template.includes('({{ item.value }})') ? `${label} (${value})` : label);
+
+    it('keeps "Remove" untranslated when loaded via #attr?options (dataSrc: url, empty url) in edit and view modes', async () => {
+      const recordLoad = jest.fn().mockResolvedValue(cloneDeep(SERVER_OPTIONS));
+      trackSpy(jest.spyOn(Records, 'get').mockReturnValue({ load: recordLoad }));
+
+      const component = await createComponent({
+        key: 'actionType',
+        dataSrc: 'url',
+        valueProperty: 'value',
+        template,
+        data: { url: '' }
+      });
+
+      await component.itemsLoaded;
+
+      expect(recordLoad).toHaveBeenCalledWith('#actionType?options');
+
+      const root = component.choices.containerOuter.element;
+      const choices = Array.from(root.querySelectorAll('.choices__list--dropdown [data-choice]'));
+
+      expect(choices.map(el => el.textContent.trim())).toEqual([
+        expectedText('Change', 'change'),
+        expectedText('Add', 'add'),
+        expectedText('Remove', 'remove')
+      ]);
+      expect(choices[2].getAttribute('title')).toBe(expectedText('Remove', 'remove'));
+
+      component.setValue('remove');
+      const selectedItem = root.querySelector('.choices__list--single [data-item]');
+      expect(selectedItem.firstChild.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+
+      const viewComponent = await createComponent(
+        {
+          key: 'actionType',
+          dataSrc: 'url',
+          valueProperty: 'value',
+          template,
+          data: { url: '' }
+        },
+        { readOnly: true, viewAsHtml: true }
+      );
+      await viewComponent.itemsLoaded;
+
+      const viewEl = document.createElement('dd');
+      viewComponent.dataValue = 'remove';
+      viewComponent.setupValueElement(viewEl);
+      expect(viewEl.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+      expect(viewComponent.getView('remove')).toContain('Remove');
+      expect(viewComponent.getView('remove')).not.toContain('Удалить');
+    });
+
+    it('keeps "Remove" untranslated when loaded via explicit URL in edit and view modes', async () => {
+      trackSpy(jest.spyOn(Formio, 'makeRequest').mockResolvedValue(cloneDeep(SERVER_OPTIONS)));
+
+      const component = await createComponent({
+        dataSrc: 'url',
+        valueProperty: 'value',
+        template,
+        data: { url: '/api/select-options' }
+      });
+
+      await component.itemsLoaded;
+
+      const root = component.choices.containerOuter.element;
+      const removeChoice = root.querySelector('.choices__list--dropdown [data-choice][data-value="remove"]');
+
+      expect(removeChoice.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+      expect(removeChoice.getAttribute('title')).toBe(expectedText('Remove', 'remove'));
+
+      component.setValue('remove');
+      const selectedItem = root.querySelector('.choices__list--single [data-item]');
+      expect(selectedItem.firstChild.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+
+      const viewComponent = await createComponent(
+        {
+          dataSrc: 'url',
+          valueProperty: 'value',
+          template,
+          data: { url: '/api/select-options' }
+        },
+        { readOnly: true, viewAsHtml: true }
+      );
+      await viewComponent.itemsLoaded;
+
+      const viewEl = document.createElement('dd');
+      viewComponent.dataValue = 'remove';
+      viewComponent.setupValueElement(viewEl);
+      expect(viewEl.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+    });
+
+    it('keeps "Remove" untranslated when loaded via dataSrc: resource in edit and view modes', async () => {
+      trackSpy(jest.spyOn(Formio, 'makeRequest').mockResolvedValue(cloneDeep(SERVER_OPTIONS)));
+
+      const component = await createComponent({
+        dataSrc: 'resource',
+        valueProperty: 'value',
+        template,
+        data: { resource: 'actions-resource' }
+      });
+
+      await component.itemsLoaded;
+
+      const root = component.choices.containerOuter.element;
+      const removeChoice = root.querySelector('.choices__list--dropdown [data-choice][data-value="remove"]');
+
+      expect(removeChoice.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+      expect(removeChoice.getAttribute('title')).toBe(expectedText('Remove', 'remove'));
+
+      component.setValue('remove');
+      const selectedItem = root.querySelector('.choices__list--single [data-item]');
+      expect(selectedItem.firstChild.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+
+      const viewComponent = await createComponent(
+        {
+          dataSrc: 'resource',
+          valueProperty: 'value',
+          template,
+          data: { resource: 'actions-resource' }
+        },
+        { readOnly: true, viewAsHtml: true }
+      );
+
+      const viewEl = document.createElement('dd');
+      viewComponent.dataValue = { label: 'Remove', value: 'remove' };
+      viewComponent.setupValueElement(viewEl);
+      expect(viewEl.textContent.trim()).toBe(expectedText('Remove', 'remove'));
+    });
+  });
+
+  it('keeps "Remove" untranslated in html5 widget options for server-loaded dataSrc: url', async () => {
+    trackSpy(jest.spyOn(Formio, 'makeRequest').mockResolvedValue(cloneDeep(SERVER_OPTIONS)));
+
+    const component = await createComponent({
+      widget: 'html5',
+      dataSrc: 'url',
+      valueProperty: 'value',
+      data: { url: '/api/select-options' }
+    });
+
+    await component.itemsLoaded;
+
+    const optionTexts = Array.from(component.selectInput.querySelectorAll('option'))
+      .map(option => option.textContent.trim())
+      .filter(Boolean);
+
+    expect(optionTexts).toEqual(['Change', 'Add', 'Remove']);
+  });
+
+  it('keeps "Remove" untranslated in view mode for multiple values and record-ref links', async () => {
+    const refRemove = 'emodel/action@remove';
+    const refAdd = 'emodel/action@add';
+    const optionsWithRefs = [
+      { label: 'Remove', value: refRemove },
+      { label: 'Add', value: refAdd }
+    ];
+    trackSpy(jest.spyOn(Records, 'get').mockReturnValue({ load: jest.fn().mockResolvedValue(optionsWithRefs) }));
+
+    const component = await createComponent(
+      {
+        key: 'actionRefs',
+        multiple: true,
+        dataSrc: 'url',
+        valueProperty: 'value',
+        data: { url: '' }
+      },
+      { readOnly: true, viewAsHtml: true }
+    );
+
+    component.dataValue = [refRemove, refAdd];
+    await component.itemsLoaded;
+
+    const viewEl = document.createElement('dd');
+    component.setupValueElement(viewEl);
+
+    const links = viewEl.querySelectorAll('a');
+    expect(links).toHaveLength(2);
+    expect(links[0].getAttribute('href')).toBe(createDocumentUrl(refRemove));
+    expect(links[0].textContent.trim()).toBe('Remove');
+    expect(links[1].getAttribute('href')).toBe(createDocumentUrl(refAdd));
+    expect(links[1].textContent.trim()).toBe('Add');
+  });
+
+  it('still resolves MLText objects via getMLValue for server-loaded options without running this.t', async () => {
+    trackSpy(
+      jest.spyOn(Formio, 'makeRequest').mockResolvedValue([
+        { label: { ru: 'Remove', en: 'Remove' }, value: 'remove-literal' },
+        { label: { ru: 'Удалить (сервер)', en: 'Remove (server)' }, value: 'remove-localized' }
+      ])
+    );
+
+    const component = await createComponent({
+      dataSrc: 'url',
+      valueProperty: 'value',
+      data: { url: '/api/ml-options' }
+    });
+
+    await component.itemsLoaded;
+
+    const root = component.choices.containerOuter.element;
+    expect(root.querySelector('.choices__list--dropdown [data-choice][data-value="remove-literal"]').textContent.trim()).toBe('Remove');
+    expect(root.querySelector('.choices__list--dropdown [data-choice][data-value="remove-localized"]').textContent.trim()).toBe(
+      'Удалить (сервер)'
+    );
+  });
+
+  it('still translates static dataSrc: values string labels via form i18n while keeping MLText unchanged', async () => {
+    const component = await createComponent({
+      dataSrc: 'values',
+      data: {
+        values: [
+          { label: 'Remove', value: 'i18n-remove' },
+          { label: 'custom.option.label', value: 'i18n-custom' },
+          { label: { ru: 'Remove', en: 'Remove' }, value: 'ml-remove' },
+          { label: { ru: 'span', en: 'span' }, value: 'ml-span' }
+        ]
+      }
+    });
+
+    const root = component.choices.containerOuter.element;
+    const choiceText = value => root.querySelector(`.choices__list--dropdown [data-choice][data-value="${value}"]`).textContent.trim();
+
+    expect(choiceText('i18n-remove')).toBe('Удалить');
+    expect(choiceText('i18n-custom')).toBe('Локализованная опция');
+    expect(choiceText('ml-remove')).toBe('Remove');
+    expect(choiceText('ml-span')).toBe('span');
+    expect(root.querySelector('.choices__list--dropdown [data-choice][data-value="ml-span"] > span')).not.toBeNull();
+  });
+
+  it('still translates static dataSrc: json and custom string labels via form i18n', async () => {
+    const jsonComponent = await createComponent({
+      dataSrc: 'json',
+      valueProperty: 'value',
+      data: { json: JSON.stringify([{ label: 'Remove', value: 'remove' }]) }
+    });
+    expect(
+      jsonComponent.choices.containerOuter.element
+        .querySelector('.choices__list--dropdown [data-choice][data-value="remove"]')
+        .textContent.trim()
+    ).toBe('Удалить');
+
+    const customComponent = await createComponent({
+      dataSrc: 'custom',
+      valueProperty: 'value',
+      data: { custom: 'values = [{ label: "Remove", value: "remove" }];' }
+    });
+    await customComponent.itemsLoaded;
+    expect(
+      customComponent.choices.containerOuter.element
+        .querySelector('.choices__list--dropdown [data-choice][data-value="remove"]')
+        .textContent.trim()
+    ).toBe('Удалить');
+  });
+
+  it('does not corrupt markup when label matches a tag substring like "span"', async () => {
+    trackSpy(jest.spyOn(Formio, 'makeRequest').mockResolvedValue([{ label: 'span', value: 'span' }]));
+
+    const component = await createComponent({
+      dataSrc: 'url',
+      valueProperty: 'value',
+      template: '<span>{{ item.label }}</span>',
+      data: { url: '/api/span-option' }
+    });
+
+    await component.itemsLoaded;
+
+    const choice = component.choices.containerOuter.element.querySelector('.choices__list--dropdown [data-choice][data-value="span"]');
+    expect(choice.querySelector('span')).not.toBeNull();
+    expect(choice.querySelector('span').textContent).toBe('span');
+  });
+
+  it('handles resolveLabel and itemTemplate edge cases cleanly', async () => {
+    const urlComp = await createComponent({
+      dataSrc: 'url',
+      valueProperty: 'value',
+      template: '<span>{{ item.name }}</span>',
+      data: { url: '/api/edge' }
+    });
+
+    expect(urlComp.itemTemplate(null)).toBe('');
+    expect(urlComp.itemTemplate('')).toBe('');
+    expect(urlComp.itemTemplate('Remove')).toBe('Remove');
+    expect(urlComp.itemTemplate({ id: 1, name: 'Remove' })).toBe('<span>Remove</span>');
+
+    const emptyTplComp = await createComponent({
+      dataSrc: 'url',
+      valueProperty: 'value',
+      template: '{{ item.missing }}',
+      data: { url: '/api/edge' }
+    });
+    expect(emptyTplComp.itemTemplate({ id: 1, title: '<b>Remove</b>' })).toBe(
+      '{&quot;id&quot;:1,&quot;title&quot;:&quot;&lt;b&gt;Remove&lt;/b&gt;&quot;}'
+    );
+
+    const readOnlyValComp = await createComponent(
+      {
+        dataSrc: 'url',
+        valueProperty: 'value',
+        readOnlyValue: true,
+        data: { url: '/api/edge' }
+      },
+      { readOnly: true }
+    );
+    expect(readOnlyValComp.itemTemplate({ label: 'Remove', value: 'Remove' })).toBe('Remove');
+
+    const valuesComp = await createComponent({ dataSrc: 'values' });
+    expect(valuesComp.itemTemplate('Remove')).toBe('Удалить');
+  });
+
+  it.each([
+    ['with default template', '<span>{{ item.label }}</span>'],
+    ['with custom template', '<b class="tpl">{{ item.label }}</b>'],
+    ['without template', '']
+  ])('preserves COREDEV-546 XSS escaping on server-loaded options %s', async (_caseName, template) => {
+    const ref = 'emodel/person@evil';
+    trackSpy(
+      jest.spyOn(Formio, 'makeRequest').mockResolvedValue([
+        { label: PAYLOAD, value: 'evil' },
+        { label: PAYLOAD, value: ref }
+      ])
+    );
+
+    const component = await createComponent({
+      dataSrc: 'url',
+      valueProperty: 'value',
+      template,
+      data: { url: '/api/xss-options' }
+    });
+
+    await component.itemsLoaded;
+
+    const root = component.choices.containerOuter.element;
+    const choice = root.querySelector('.choices__list--dropdown [data-choice][data-value="evil"]');
+
+    expectNoInjectedMarkup(root);
+    expect(choice.textContent.trim()).toBe(PAYLOAD);
+    expect(choice.getAttribute('title')).toBe(PAYLOAD);
+
+    const viewEl = document.createElement('dd');
+    component.options.readOnly = true;
+    component.options.viewAsHtml = true;
+    component.dataValue = ref;
+    component.setupValueElement(viewEl);
+
+    expectNoInjectedMarkup(viewEl);
+    const link = viewEl.querySelector('a');
+    expect(link).not.toBeNull();
+    expect(link.getAttribute('href')).toBe(createDocumentUrl(ref));
+    expect(link.textContent.trim()).toBe(PAYLOAD);
   });
 });

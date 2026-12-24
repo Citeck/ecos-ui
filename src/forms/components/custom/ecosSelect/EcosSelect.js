@@ -9,6 +9,8 @@ import BaseComponent from '../base/BaseComponent';
 import { createDocumentUrl } from '@/helpers/urls';
 import { getMLValue, isNodeRef, isRecordRef, t } from '@/helpers/util';
 
+const SERVER_DATA_SOURCES = ['url', 'resource'];
+
 export default class SelectComponent extends BaseComponent {
   static schema(...extend) {
     return BaseComponent.schema(
@@ -213,7 +215,9 @@ export default class SelectComponent extends BaseComponent {
   /**
    * `label` is either the item's own label or value — data, i.e. text — or, with `component.template`,
    * the output of that template, which the form's author writes as markup on purpose. `isHtml` tells
-   * them apart for `itemTemplate`. The template interpolates item data raw, so its output is sanitized.
+   * them apart for `itemTemplate`. Server-loaded options (`url` / `resource`) are already localized
+   * on the server and must not be re-translated through form `this.t(...)`. The template interpolates
+   * item data raw, so its output is sanitized without a second `this.t(...)` pass.
    * @param {*} data
    * @return {{label: *, isHtml: boolean}}
    */
@@ -227,7 +231,18 @@ export default class SelectComponent extends BaseComponent {
       return { label: this.itemValue(data), isHtml: false };
     }
 
-    const label = _.isObject(data.label) ? getMLValue(data.label) : this.t(data.label || data);
+    const isServerDataSrc = SERVER_DATA_SOURCES.includes(this.component.dataSrc);
+    const hasLabel = _.isObject(data) && !_.isNil(data.label) && data.label !== '';
+    const rawLabel = hasLabel ? data.label : data;
+    let label;
+
+    if (_.isObject(rawLabel)) {
+      label = getMLValue(rawLabel);
+    } else if (isServerDataSrc) {
+      label = rawLabel;
+    } else {
+      label = this.t(rawLabel);
+    }
 
     // Perform a fast interpretation if we should not use the template.
     if (!this.component.template || typeof data === 'string') {
@@ -235,11 +250,11 @@ export default class SelectComponent extends BaseComponent {
     }
 
     // The label is data and shows as text inside the author's markup; the rest of the item is sanitized.
-    const template = this.interpolate(this.component.template, { item: { ...data, label: _.escape(label) } });
+    const item = hasLabel ? { ...data, label: _.escape(label) } : data;
+    const template = this.interpolate(this.component.template, { item });
 
     if (template) {
-      const str = template.replace(/<\/?[^>]+(>|$)/g, '');
-      return { label: DOMPurify.sanitize(template.replace(str, this.t(str))), isHtml: true };
+      return { label: DOMPurify.sanitize(template), isHtml: true };
     } else {
       return { label: JSON.stringify(data), isHtml: false };
     }
