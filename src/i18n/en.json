@@ -940,6 +940,8 @@
   "record-action.msg.status.start-n-wait": "Action started\nPending execution",
   "record-action.msg.info.started": "Action started",
   "record-action.msg.form-key-not-found": "Form key not found",
+  "record-action.transform.error.failed": "Failed to execute transformation",
+  "record-action.open-url.error.missing-url": "Failed to open link: URL is not specified",
 
   "action.edit.label": "Edit",
   "action.view.label": "View",
@@ -1052,6 +1054,7 @@
   "records-actions.create.create-variant-with-id-not-found": "Creation variant with id = '{{id}}' doesn't found",
 
   "records-actions.server-group-actions-v2.error.license": "Your license doesn't allow execution of group actions",
+  "records-actions.server-group-actions-v2.error.unexpected-status": "Group action completed with an unexpected status",
 
   "group-action.select.copy-to": "Copy to...",
   "group-action.select.delete": "Delete",

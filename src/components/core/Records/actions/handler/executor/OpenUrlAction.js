@@ -1,7 +1,8 @@
-import ActionsExecutor from '../ActionsExecutor';
-
 import * as queryString from 'query-string';
+
+import { t } from '@/helpers/util';
 import PageService from '@/services/PageService';
+import ActionsExecutor from '../ActionsExecutor';
 
 export default class OpenUrlAction extends ActionsExecutor {
   static ACTION_ID = 'open-url';
@@ -12,7 +13,8 @@ export default class OpenUrlAction extends ActionsExecutor {
     let url = (config.url || '').replace('${recordRef}', record.id); // eslint-disable-line no-template-curly-in-string
 
     if (!url) {
-      throw new Error('URL is a mandatory parameter! Record: ' + record.id + ' Action: ' + action.id);
+      console.error('URL is a mandatory parameter! Record: ' + record.id + ' Action: ' + action.id);
+      throw new Error(t('record-action.open-url.error.missing-url'));
     }
 
     if (config.args) {
@@ -21,7 +23,7 @@ export default class OpenUrlAction extends ActionsExecutor {
 
     if (config.withinEcosTab === true) {
       PageService.changeUrlLink(url, {
-        openNewTab: config.openNewTab === true || (!config.target || config.target === '_blank')
+        openNewTab: config.openNewTab === true || !config.target || config.target === '_blank'
       });
     } else {
       window.open(url, config.target || '_blank');

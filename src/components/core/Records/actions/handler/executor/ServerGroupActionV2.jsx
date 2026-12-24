@@ -23,7 +23,8 @@ const ATT_PROCESSED_COUNT = 'processedCount?num';
 const WAITING_DELAY_TIME = [200, 500, 1000, 2000, 3000, 4000, 5000];
 
 const Labels = {
-  SENDING_TO_EMAIL: 'record-action.name.export-report.msg.sending-to-email'
+  SENDING_TO_EMAIL: 'record-action.name.export-report.msg.sending-to-email',
+  UNEXPECTED_STATUS: 'records-actions.server-group-actions-v2.error.unexpected-status'
 };
 
 export default class ServerGroupActionV2 extends ActionsExecutor {
@@ -153,7 +154,7 @@ export default class ServerGroupActionV2 extends ActionsExecutor {
             promiseResolve(result);
           } else {
             console.error('[ServerGroupActionV2] error', { values, action, actionAtts });
-            promiseReject(new Error('Group action completed with unexpected status. Result: ' + JSON.stringify(actionAtts)));
+            promiseReject(new Error(t(Labels.UNEXPECTED_STATUS)));
           }
         }
       } catch (e) {

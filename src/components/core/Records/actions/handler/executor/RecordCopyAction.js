@@ -32,6 +32,7 @@ export default class RecordCopyAction extends ActionsExecutor {
             }
           ]
         },
+        onCancel: () => resolve(false),
         onSubmit: async submission => {
           const recordLocalId = submission.data.id;
           const newRecId = record.id.replace('type$', '').replace(currentModuleId, recordLocalId);

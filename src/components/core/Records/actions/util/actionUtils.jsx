@@ -45,7 +45,7 @@ export function getRef(record) {
  * @returns {*} dialog
  */
 export function showDetailActionResult(info, options = {}) {
-  const { callback, title, withConfirm, ...opt } = options;
+  const { callback, title, withConfirm, shouldShow, onDialogShown, ...opt } = options;
   let buttons = [{ label: Labels.BTN_OK, onClick: () => callback && callback(true), className: 'ecos-btn_blue' }];
 
   if (withConfirm) {
@@ -259,6 +259,13 @@ export async function prepareBatchEditAction(groupActionData) {
 
 export const DetailActionResult = {
   setStatus: async (records = [], options = {}) => {
+    const safeOptions = options || {};
+    const { shouldShow, onDialogShown } = safeOptions;
+
+    if (typeof shouldShow === 'function' && !shouldShow()) {
+      return null;
+    }
+
     const res = results => ({ type: ResultTypes.RESULTS, data: { results } });
 
     const previewRecords = await Promise.all(
@@ -266,12 +273,12 @@ export const DetailActionResult = {
         Records.get(id)
           .load('.disp')
           .then(disp => {
-            if (!isEmpty(options.forRecords) && options.forRecords.includes(id)) {
-              const result = get(options, ['statuses', id]);
+            if (!isEmpty(safeOptions.forRecords) && safeOptions.forRecords.includes(id)) {
+              const result = get(safeOptions, ['statuses', id]);
               const status = packedActionStatus(result.type);
 
-              set(options, ['statusesByRecords', id], t(status));
-              set(options, ['messagesByRecords', id], result.message);
+              set(safeOptions, ['statusesByRecords', id], t(status));
+              set(safeOptions, ['messagesByRecords', id], result.message);
 
               return setDisplayDataRecord({ id, disp }, t(status), result.message);
             }
@@ -281,54 +288,83 @@ export const DetailActionResult = {
                 id,
                 disp
               },
-              t(get(options, ['statusesByRecords', id])),
-              get(options, ['messagesByRecords', id])
+              t(get(safeOptions, ['statusesByRecords', id])),
+              get(safeOptions, ['messagesByRecords', id])
             );
           })
       )
     );
 
-    return showDetailActionResult(res(previewRecords), DetailActionResult.options);
+    if (typeof shouldShow === 'function' && !shouldShow()) {
+      return null;
+    }
+
+    const dialog = showDetailActionResult(res(previewRecords), DetailActionResult.options);
+    if (typeof onDialogShown === 'function') {
+      onDialogShown(dialog);
+    }
+
+    return dialog;
   },
 
   showPreviewRecords: async (records = [], options = {}) => {
-    DetailActionResult.options = { ...(DetailActionResult.options || {}), ...options, isLoading: !options.withoutLoader };
+    const safeOptions = options || {};
+    const { shouldShow, onDialogShown, ...dialogOptions } = safeOptions;
+
+    if (typeof shouldShow === 'function' && !shouldShow()) {
+      return null;
+    }
+
+    DetailActionResult.options = { ...(DetailActionResult.options || {}), ...dialogOptions, isLoading: !dialogOptions.withoutLoader };
     const res = results => ({ type: ResultTypes.RESULTS, data: { results } });
 
     const prepRecords = records.map(id => {
-      if (!isEmpty(options.forRecords) && options.forRecords.includes(id)) {
-        set(options, ['statusesByRecords', id], t(Labels.STARTED));
-        set(options, ['messagesByRecords', id], '');
+      if (!isEmpty(safeOptions.forRecords) && safeOptions.forRecords.includes(id)) {
+        set(safeOptions, ['statusesByRecords', id], t(Labels.STARTED));
+        set(safeOptions, ['messagesByRecords', id], '');
 
         return setDisplayDataRecord({ id, disp: t(Labels.FETCH_DATA) }, t(Labels.STARTED));
       }
 
-      return setDisplayDataRecord({ id, disp: t(Labels.FETCH_DATA) }, t(get(options, ['statusesByRecords', id])), '');
+      return setDisplayDataRecord({ id, disp: t(Labels.FETCH_DATA) }, t(get(safeOptions, ['statusesByRecords', id])), '');
     });
-    showDetailActionResult(res(prepRecords), DetailActionResult.options);
+    const initialDialog = showDetailActionResult(res(prepRecords), DetailActionResult.options);
+    if (typeof onDialogShown === 'function') {
+      onDialogShown(initialDialog);
+    }
 
     const previewRecords = await Promise.all(
       records.map(id =>
         Records.get(id)
           .load('.disp')
           .then(disp => {
-            if (!isEmpty(options.forRecords) && options.forRecords.includes(id)) {
-              set(options, ['statusesByRecords', id], t(Labels.IN_PROGRESS));
-              set(options, ['messagesByRecords', id], '');
+            if (!isEmpty(safeOptions.forRecords) && safeOptions.forRecords.includes(id)) {
+              set(safeOptions, ['statusesByRecords', id], t(Labels.IN_PROGRESS));
+              set(safeOptions, ['messagesByRecords', id], '');
 
               return setDisplayDataRecord({ id, disp }, t(Labels.IN_PROGRESS), '');
             }
 
-            return setDisplayDataRecord({ id, disp }, t(get(options, ['statusesByRecords', id])));
+            return setDisplayDataRecord({ id, disp }, t(get(safeOptions, ['statusesByRecords', id])));
           })
       )
     );
 
-    return showDetailActionResult(res(previewRecords), DetailActionResult.options);
+    if (typeof shouldShow === 'function' && !shouldShow()) {
+      return null;
+    }
+
+    const dialog = showDetailActionResult(res(previewRecords), DetailActionResult.options);
+    if (typeof onDialogShown === 'function') {
+      onDialogShown(dialog);
+    }
+
+    return dialog;
   },
 
   showResult: async (result = {}, options = {}) => {
-    DetailActionResult.options = { ...DetailActionResult.options, withConfirm: false, ...options, isLoading: false };
+    const { shouldShow, onDialogShown, ...dialogOptions } = options || {};
+    DetailActionResult.options = { ...DetailActionResult.options, withConfirm: false, ...dialogOptions, isLoading: false };
     const res = prepareResult(cloneDeep(result));
 
     if (!Object.values(ResultTypes).includes(get(res, 'type'))) {

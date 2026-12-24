@@ -4,6 +4,15 @@ import isEmpty from 'lodash/isEmpty';
 import isString from 'lodash/isString';
 
 import recordActions from '@/components/core/Records/actions/recordActions';
+import { notifyFailure } from '@/components/core/Records/actions/util/actionUtils';
+import {
+  DEFAULT_ACTION_ERROR_KEY,
+  getSafeErrorMessage,
+  isErrorNotified,
+  isSilentActionError,
+  markErrorNotified
+} from '@/components/core/Records/actions/util/errorUtils';
+import { getMLValue, t } from '@/helpers/util';
 
 import { CommonApi } from './common';
 
@@ -30,8 +39,13 @@ export class RecordActionsApi extends CommonApi {
     } else {
       result = recordActions.execForQuery(records, action, context || {});
     }
-    return result.catch(e => {
+    return Promise.resolve(result).catch(e => {
       console.error(e);
+      if (!isErrorNotified(e) && !isSilentActionError(e)) {
+        const message = getSafeErrorMessage(e, t(DEFAULT_ACTION_ERROR_KEY), { resolveText: getMLValue });
+        notifyFailure(message);
+        markErrorNotified(e);
+      }
       return false;
     });
   };

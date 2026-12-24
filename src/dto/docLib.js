@@ -81,15 +81,19 @@ export default class DocLibConverter {
                 }
               });
             } else {
-              recordActions.execForRecord(source.id.substring(localIdIdx), action).then(executed => {
-                if (!executed) {
-                  return;
-                }
+              Promise.resolve(recordActions.execForRecord(source.id.substring(localIdIdx), action))
+                .then(executed => {
+                  if (!executed) {
+                    return;
+                  }
 
-                if (isFunction(callback) && [EditAction.ACTION_ID, DeleteAction.ACTION_ID].includes(action.type)) {
-                  callback();
-                }
-              });
+                  if (isFunction(callback) && [EditAction.ACTION_ID, DeleteAction.ACTION_ID].includes(action.type)) {
+                    callback();
+                  }
+                })
+                .catch(err => {
+                  console.error('[DocLibConverter] Failed to execute action', err);
+                });
             }
           }
         };

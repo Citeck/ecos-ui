@@ -18,7 +18,11 @@ class ActionFormatter extends DefaultGqlFormatter {
     const { row, params } = this.props;
     const ref = row.id || row.recordRef;
 
-    RecordActions.execForRecord(ref, params).then(r => r);
+    Promise.resolve(RecordActions.execForRecord(ref, params))
+      .then(r => r)
+      .catch(e => {
+        console.error('[ActionFormatter] Failed to execute action', e);
+      });
   };
 
   render() {

@@ -1,3 +1,5 @@
+import Records from '@citeck/records-core';
+
 import ExecuteInfoAction from '../../components/ExecuteInfoAction';
 import { DetailActionResult, prepareResult } from '../actionUtils';
 import { ResultTypes, normalizeResultType } from '../constants';
@@ -118,5 +120,82 @@ describe('DetailActionResult.showResult', () => {
     );
 
     expect(showCustomDialogSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('DetailActionResult.showPreviewRecords and setStatus shouldShow / onDialogShown guards', () => {
+  let showCustomDialogSpy;
+
+  beforeEach(() => {
+    DetailActionResult.options = undefined;
+    showCustomDialogSpy = jest.spyOn(DialogManager, 'showCustomDialog').mockImplementation(() => ({ hide: jest.fn() }));
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    DetailActionResult.options = undefined;
+  });
+
+  it('skips late showCustomDialog in showPreviewRecords when shouldShow becomes false during .disp load and does not leak guards into static options', async () => {
+    let resolveDisp;
+    jest.spyOn(Records.get('emodel/doc@guard1'), 'load').mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDisp = resolve;
+        })
+    );
+
+    let allowed = true;
+    const shownDialogs = [];
+    const previewPromise = DetailActionResult.showPreviewRecords(['emodel/doc@guard1'], {
+      title: 'Action A',
+      shouldShow: () => allowed,
+      onDialogShown: d => shownDialogs.push(d)
+    });
+
+    // Synchronous initial preview dialog was shown and tracked via onDialogShown
+    expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+    expect(shownDialogs).toHaveLength(1);
+    expect(DetailActionResult.options.shouldShow).toBeUndefined();
+    expect(DetailActionResult.options.onDialogShown).toBeUndefined();
+
+    // Abort before .disp resolves
+    allowed = false;
+    resolveDisp('Doc Guard 1');
+
+    const result = await previewPromise;
+    expect(result).toBeNull();
+    expect(showCustomDialogSpy).toHaveBeenCalledTimes(1);
+    expect(shownDialogs).toHaveLength(1);
+  });
+
+  it('skips showCustomDialog in setStatus when shouldShow becomes false during .disp load or is already false', async () => {
+    const earlyRes = await DetailActionResult.setStatus(['emodel/doc@guard2'], {
+      shouldShow: () => false
+    });
+    expect(earlyRes).toBeNull();
+    expect(showCustomDialogSpy).not.toHaveBeenCalled();
+
+    let resolveDisp;
+    jest.spyOn(Records.get('emodel/doc@guard2'), 'load').mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveDisp = resolve;
+        })
+    );
+
+    let allowed = true;
+    const statusPromise = DetailActionResult.setStatus(['emodel/doc@guard2'], {
+      forRecords: ['emodel/doc@guard2'],
+      statuses: { 'emodel/doc@guard2': { type: 'OK', message: 'Done' } },
+      shouldShow: () => allowed
+    });
+
+    allowed = false;
+    resolveDisp('Doc Guard 2');
+
+    const result = await statusPromise;
+    expect(result).toBeNull();
+    expect(showCustomDialogSpy).not.toHaveBeenCalled();
   });
 });

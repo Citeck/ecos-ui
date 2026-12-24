@@ -1,5 +1,6 @@
 import Records from '@citeck/records-core';
 
+import { t } from '@/helpers/export/util';
 import * as actionUtils from '../../../util/actionUtils';
 import { ResultTypes } from '../../../util/constants';
 import ServerGroupActionV2 from '../ServerGroupActionV2';
@@ -150,5 +151,39 @@ describe('ServerGroupActionV2 result normalization and lifecycle', () => {
     expect(result).toEqual({ type: expectedType, data });
     expect(result).not.toBe(rawResult);
     expect(rawResult.type).toBe(rawType);
+  });
+
+  it('rejects with clean localized error message (without serialized JSON) and cleans up resources on unexpected status', async () => {
+    const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const actionAtts = {
+      'status?str': 'FAILED',
+      'result?json': { internalDebug: 'secret-stack' },
+      'totalCount?num': 2,
+      'processedCount?num': 1
+    };
+    const actionStatusRec = {
+      load: jest.fn().mockResolvedValue(actionAtts)
+    };
+
+    groupActionRec.save = jest.fn().mockResolvedValue(ACTION_INSTANCE_ID);
+    getSpy.mockImplementation(id => (id === ACTION_INSTANCE_ID ? actionStatusRec : groupActionRec));
+
+    try {
+      await expect(new ServerGroupActionV2().execForRecord({ id: 'emodel/doc@1' }, { config: { targetApp: TARGET_APP } })).rejects.toThrow(
+        t('records-actions.server-group-actions-v2.error.unexpected-status')
+      );
+
+      expect(consoleErrorSpy).toHaveBeenCalledWith(
+        '[ServerGroupActionV2] error',
+        expect.objectContaining({
+          actionAtts
+        })
+      );
+      expect(mockDialog.setVisible).toHaveBeenCalledWith(false);
+      expect(removeNotifySpy).toHaveBeenCalledWith('mock-notify-id');
+      expect(forgetSpy).toHaveBeenCalledWith(ACTION_INSTANCE_ID);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

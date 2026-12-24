@@ -896,6 +896,8 @@
   "record-action.msg.success.text": "Действие выполнено",
   "record-action.msg.status.start-n-wait": "Действие запущено\nОжидайте выполнения",
   "record-action.msg.info.started": "Действие запущено",
+  "record-action.transform.error.failed": "Не удалось выполнить преобразование",
+  "record-action.open-url.error.missing-url": "Не удалось открыть ссылку: не указан URL",
 
   "action.edit.label": "Редактировать",
   "action.view.label": "Просмотреть",
@@ -1009,6 +1011,7 @@
   "records-actions.create.create-variant-with-id-not-found": "Вариант создания с id = '{{id}}' не найден",
 
   "records-actions.server-group-actions-v2.error.license": "Ваша лицензия не позволяет выполнять групповые операции",
+  "records-actions.server-group-actions-v2.error.unexpected-status": "Групповое действие завершилось с неожиданным статусом",
 
   "group-action.select.copy-to": "Копировать в...",
   "group-action.select.delete": "Удалить",
