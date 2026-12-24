@@ -959,6 +959,8 @@
   "record-action.group-esign.error.invalid-config": "Некорректная конфигурация действия подписания",
   "record-action.group-esign.error.unsupported-content-type": "Неподдерживаемый тип источника контента: {{type}}",
   "record-action.group-esign.error.unsupported-output-type": "Неподдерживаемый тип сохранения подписи: {{type}}",
+  "record-action.group-esign.error.unsupported-sign-mode": "Неподдерживаемый режим подписания: {{mode}}",
+  "record-action.group-esign.error.simple-sign-unsupported-output": "Простое подписание поддерживается только для режима сохранения \"mutation\"",
   "record-action.group-esign.error.missing-query-source-id": "Не указан sourceId для получения документов на подписание",
   "record-action.group-esign.error.thumbprint-load-failed": "Не удалось загрузить отпечаток сертификата для документа",
   "record-action.group-esign.error.no-docs-to-sign": "Нет документов для подписания",
@@ -970,6 +972,7 @@
   "record-action.group-esign.error.ambiguous-content": "Неоднозначный формат содержимого документа: укажите format (\"base64\" или \"url\")",
   "record-action.group-esign.error.unsafe-content-url": "Недопустимый внешний URL содержимого документа",
   "record-action.group-esign.error.sign-failed": "Не удалось сформировать электронную подпись",
+  "record-action.group-esign.error.sign-partially-cancelled": "Подписание отменено после отправки {{signed}} из {{total}} документов",
   "record-action.group-esign.error.verification-failed": "Не пройдена проверка электронной подписи",
   "record-action.group-esign.error.unknown": "Неизвестная ошибка при подписании",
 

@@ -1003,6 +1003,8 @@
   "record-action.group-esign.error.invalid-config": "Invalid signing action configuration",
   "record-action.group-esign.error.unsupported-content-type": "Unsupported content source type: {{type}}",
   "record-action.group-esign.error.unsupported-output-type": "Unsupported signature output type: {{type}}",
+  "record-action.group-esign.error.unsupported-sign-mode": "Unsupported signing mode: {{mode}}",
+  "record-action.group-esign.error.simple-sign-unsupported-output": "Simple signing is supported only with \"mutation\" output type",
   "record-action.group-esign.error.missing-query-source-id": "Missing sourceId for loading documents to sign",
   "record-action.group-esign.error.thumbprint-load-failed": "Failed to load certificate thumbprint for the document",
   "record-action.group-esign.error.no-docs-to-sign": "No documents to sign",
@@ -1014,6 +1016,7 @@
   "record-action.group-esign.error.ambiguous-content": "Ambiguous document content format: specify format (\"base64\" or \"url\")",
   "record-action.group-esign.error.unsafe-content-url": "External content URL is not allowed",
   "record-action.group-esign.error.sign-failed": "Failed to generate digital signature",
+  "record-action.group-esign.error.sign-partially-cancelled": "Signing was cancelled after {{signed}} of {{total}} documents were signed",
   "record-action.group-esign.error.verification-failed": "Digital signature verification failed",
   "record-action.group-esign.error.unknown": "Unknown signing error",
 

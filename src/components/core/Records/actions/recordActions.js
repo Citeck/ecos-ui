@@ -1043,6 +1043,34 @@ class RecordActions {
                 const result = await handler.execForRecords(filteredRecords, action, execContext);
 
                 if (isBatchStopped(batchContext)) {
+                  if (
+                    batchContext.cancelled &&
+                    !batchContext.aborted &&
+                    batchContext.preservePartialResults &&
+                    result &&
+                    !isBoolean(result) &&
+                    !get(result, 'error')
+                  ) {
+                    const normalizedResultType = normalizeResultType(get(result, 'type'));
+                    const isResultsPayload = normalizedResultType === ResultTypes.RESULTS || Array.isArray(get(result, 'data.results'));
+
+                    if (isResultsPayload) {
+                      if (!isEmpty(preResult.results)) {
+                        partialPreProcessedResults.push(...preResult.results);
+                      }
+
+                      hasResultsType = true;
+                      aggregatedResults.push(...get(result, 'data.results', []));
+
+                      const resultMessage = get(result, 'data.message');
+                      if (isString(resultMessage) && resultMessage.length > 0) {
+                        aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, {
+                          type: ResultTypes.MSG,
+                          data: { message: resultMessage }
+                        });
+                      }
+                    }
+                  }
                   break;
                 }
 
@@ -1109,19 +1137,33 @@ class RecordActions {
                   const isResultsPayload = normalizedResultType === ResultTypes.RESULTS || Array.isArray(get(result, 'data.results'));
 
                   if (isResultsPayload) {
+                    const chunkResults = get(result, 'data.results', []);
+                    const resultMessage = get(result, 'data.message');
+
                     const previewDialog = await DetailActionResult.showPreviewRecords(
                       allowedRecords.map(r => getRef(r)),
                       {
                         ...resultOptions,
                         ...previewGuardOptions,
                         withoutLoader: true,
-                        forRecords: get(result, 'data.results', []).map(item => getRef(item))
+                        forRecords: chunkResults.map(item => getRef(item))
                       }
                     );
 
                     if (isBatchStopped(batchContext)) {
                       if (previewDialog && !batchContext.cleanupDone) {
                         hideDialogInstance(previewDialog);
+                      }
+                      if (batchContext.cancelled && !batchContext.aborted && batchContext.preservePartialResults) {
+                        hasResultsType = true;
+                        aggregatedResults.push(...chunkResults);
+
+                        if (isString(resultMessage) && resultMessage.length > 0) {
+                          aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, {
+                            type: ResultTypes.MSG,
+                            data: { message: resultMessage }
+                          });
+                        }
                       }
                       break;
                     }
@@ -1131,9 +1173,8 @@ class RecordActions {
                     }
 
                     hasResultsType = true;
-                    aggregatedResults.push(...get(result, 'data.results', []));
+                    aggregatedResults.push(...chunkResults);
 
-                    const resultMessage = get(result, 'data.message');
                     if (isString(resultMessage) && resultMessage.length > 0) {
                       aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, {
                         type: ResultTypes.MSG,
@@ -1192,7 +1233,7 @@ class RecordActions {
             await executeChunks(chunks);
           }
 
-          if (!batchContext.cancelled) {
+          if (!batchContext.cancelled || (!batchContext.aborted && batchContext.preservePartialResults && hasResultsType)) {
             if (hasResultsType) {
               const combinedMessage = aggregatedMessageResult ? formatMessageEntry(aggregatedMessageResult) : '';
               actResult = {
@@ -1266,6 +1307,15 @@ class RecordActions {
         }
 
         if (batchContext.cancelled) {
+          if (
+            byBatch &&
+            !batchContext.aborted &&
+            batchContext.preservePartialResults &&
+            actResult &&
+            normalizeResultType(get(actResult, 'type')) === ResultTypes.RESULTS
+          ) {
+            return actResult;
+          }
           return false;
         }
 
@@ -1584,6 +1634,23 @@ class RecordActions {
       const pageResult = await this.execForRecords(convertData(data.records), preparedAction, preparedContext);
 
       if (batchContext.cancelled) {
+        if (!batchContext.aborted && batchContext.preservePartialResults && !isTimeoutError(pageResult)) {
+          const cancelledPageResultType = normalizeResultType(get(pageResult, 'type'));
+          if (cancelledPageResultType === ResultTypes.RESULTS && Array.isArray(get(pageResult, 'data.results'))) {
+            hasResultsType = true;
+            aggregatedResults.push(...pageResult.data.results);
+
+            const pageMessage = get(pageResult, 'data.message');
+            if (isString(pageMessage) && pageMessage.length > 0) {
+              const pageMsgEntry = {
+                type: ResultTypes.MSG,
+                data: { message: pageMessage }
+              };
+              aggregatedMessageEntries.push(pageMsgEntry);
+              aggregatedMessageResult = mergeMessageResult(aggregatedMessageResult, pageMsgEntry);
+            }
+          }
+        }
         iterator.stop();
         return false;
       }
@@ -1680,7 +1747,7 @@ class RecordActions {
       RecordActions._showTimeoutMessageDialog(timeoutData);
     }
 
-    if (batchContext.cancelled) {
+    if (batchContext.cancelled && !(!batchContext.aborted && batchContext.preservePartialResults && hasResultsType)) {
       return false;
     }
 

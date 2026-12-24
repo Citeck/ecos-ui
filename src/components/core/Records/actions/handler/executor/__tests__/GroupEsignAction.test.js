@@ -16,15 +16,19 @@ import createDevStubApi from '@/services/asyncCadesPlugin/devStub';
 import ConfigService from '@/services/config/ConfigService';
 import EsignService from '@/services/esign';
 
-jest.mock('@citeck/records-core', () => ({
-  __esModule: true,
-  default: {
-    get: jest.fn(),
-    getRecordToEdit: jest.fn(),
-    query: jest.fn()
-  },
-  recordsQueryFetch: jest.fn()
-}));
+jest.mock('@citeck/records-core', () => {
+  const actual = jest.requireActual('@citeck/records-core');
+  return {
+    __esModule: true,
+    default: {
+      get: jest.fn(),
+      getRecordToEdit: jest.fn(),
+      query: jest.fn()
+    },
+    parseAttribute: actual.parseAttribute,
+    recordsQueryFetch: jest.fn()
+  };
+});
 
 jest.mock('@citeck/records-core/utils/recordUtils', () => ({
   replaceAttributeValues: jest.fn(async value => value)
@@ -643,7 +647,9 @@ describe('GroupEsignAction', () => {
         documentRef: 'documentRef?id',
         docs: 'docs[]?json',
         thumbprint: 'thumbprint?str',
-        errorMessage: 'errorMessage?str'
+        errorMessage: 'errorMessage?str',
+        signMode: 'signMode?str',
+        signType: 'signType?str'
       }
     );
 
@@ -1522,6 +1528,1502 @@ describe('GroupEsignAction', () => {
       title: 'error',
       text: 'record-action.group-esign.error.query-incomplete'
     });
+  });
+
+  it('executes pure simple-sign batch via mutation without loading CryptoPro modules, initializing plugin, or prompting selectCertificate', async () => {
+    const rec1 = makeRecord('emodel/task@s1', { disp: 'Simple Task 1' });
+    const rec2 = makeRecord('emodel/task@s2', { disp: 'Simple Task 2' });
+    const rec3 = makeRecord('emodel/task@s3', { disp: 'Simple Task 3' });
+
+    const savedRecords = [];
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const editable = makeEditableRecord(ref);
+      savedRecords.push(editable);
+      return editable;
+    });
+
+    Records.query.mockResolvedValue({
+      records: [
+        {
+          recordRef: 'emodel/task@s1',
+          signMode: 'SIMPLE',
+          docs: []
+        },
+        {
+          recordRef: 'emodel/task@s2',
+          attributes: {
+            signMode: '  SIMPLE  ',
+            signType: '  SIMPLE_SMS  ',
+            docs: null
+          }
+        },
+        {
+          recordRef: 'emodel/task@s3',
+          signMode: 'SIMPLE'
+        }
+      ]
+    });
+
+    replaceAttributeValues.mockImplementation(async (template, record) => {
+      if (template && template.outcome_sign !== undefined) {
+        return {
+          outcome_sign: true,
+          note: `approved:${record.id}`,
+          'customComment?str': `typed:${record.id}`,
+          signatures: [{ docRef: 'spoof', signatureBase64: 'SPOOF' }],
+          'signatures[]?json': [{ value: 'TYPED_SPOOF' }],
+          signatureBase64: 'SPOOF_SIG',
+          'signatureBase64?str': 'TYPED_SPOOF_SIG',
+          certOwner: 'Spoofed Owner',
+          'certOwner?str': 'TYPED_OWNER',
+          certSerial: 'SPOOF-SERIAL',
+          'certSerial?str': 'TYPED-SERIAL',
+          validFrom: '2020-01-01T00:00:00.000Z',
+          'validFrom?str': '2020-01-01T00:00:00.000Z',
+          validTo: '2030-01-01T00:00:00.000Z',
+          'validTo?str': '2030-01-01T00:00:00.000Z',
+          signType: 'SPOOF_TYPE',
+          'signType?str': 'OTHER',
+          signedAt: '1999-01-01T00:00:00.000Z',
+          'signedAt?str': 'OLD'
+        };
+      }
+      return template;
+    });
+
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords(
+      [rec1, rec2, rec3],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: {
+            type: 'mutation',
+            recordRef: 'my-app/sign-complete',
+            attributes: { outcome_sign: true, note: 'approved:${id}' }
+          }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          { recordRef: 'emodel/task@s1', disp: 'Simple Task 1', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@s2', disp: 'Simple Task 2', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@s3', disp: 'Simple Task 3', status: 'OK', message: '' }
+        ]
+      }
+    });
+
+    // Zero CryptoPro module loads, plugin init, cert selection, or document signing calls
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(batchContext.certificatePromise).toBeUndefined();
+    expect(batchContext.cadespluginApiPromise).toBeUndefined();
+    expect(batchContext.cancelled).toBe(false);
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).not.toHaveBeenCalled();
+    expect(EsignApi.getDocumentData).not.toHaveBeenCalled();
+    expect(EsignApi.getSignedDocument).not.toHaveBeenCalled();
+    expect(EsignApi.verifySigned).not.toHaveBeenCalled();
+    expect(EsignApi.sendSignedDocument).not.toHaveBeenCalled();
+
+    expect(savedRecords).toHaveLength(3);
+    expect(savedRecords.map(r => r.id)).toEqual(['my-app/sign-complete@', 'my-app/sign-complete@', 'my-app/sign-complete@']);
+
+    const omittedKeys = ['signatures', 'signatureBase64', 'certOwner', 'certSerial', 'validFrom', 'validTo'];
+    savedRecords.forEach((editable, idx) => {
+      const expectedRef = `emodel/task@s${idx + 1}`;
+      expect(editable.attributes.recordRef).toBe(expectedRef);
+      expect(editable.attributes.outcome_sign).toBe(true);
+      expect(editable.attributes.note).toBe(`approved:${expectedRef}`);
+      expect(editable.attributes['customComment?str']).toBe(`typed:${expectedRef}`);
+      expect(editable.attributes.signedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(editable.attributes.signedAt).not.toBe('1999-01-01T00:00:00.000Z');
+      expect(Object.prototype.hasOwnProperty.call(editable.attributes, 'signType?str')).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(editable.attributes, 'signedAt?str')).toBe(false);
+      omittedKeys.forEach(key => {
+        expect(Object.keys(editable.attributes).some(k => k === key || k.startsWith(`${key}?`) || k.startsWith(`${key}[]`))).toBe(false);
+        expect(editable.att).not.toHaveBeenCalledWith(key, expect.anything());
+      });
+      expect(editable.save).toHaveBeenCalledTimes(1);
+    });
+
+    expect(savedRecords[0].attributes.signType).toBe('SIMPLE');
+    expect(savedRecords[1].attributes.signType).toBe('SIMPLE_SMS');
+    expect(savedRecords[2].attributes.signType).toBe('SIMPLE');
+
+    expect(rec1.update).toHaveBeenCalledTimes(1);
+    expect(rec2.update).toHaveBeenCalledTimes(1);
+    expect(rec3.update).toHaveBeenCalledTimes(1);
+
+    // Config-level signType fallback when item signType is omitted
+    const rec4 = makeRecord('emodel/task@s4', { disp: 'Simple Task 4' });
+    const editable4 = makeEditableRecord('emodel/task@s4');
+    Records.getRecordToEdit.mockReturnValueOnce(editable4);
+    Records.query.mockResolvedValueOnce({
+      records: [{ recordRef: 'emodel/task@s4', signMode: 'SIMPLE' }]
+    });
+    replaceAttributeValues.mockImplementation(async value => value);
+
+    const fallbackRes = await executor.execForRecords([rec4], {
+      config: {
+        signType: 'SIMPLE_CONFIG',
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: { type: 'mutation' }
+      }
+    });
+
+    expect(fallbackRes).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [{ recordRef: 'emodel/task@s4', disp: 'Simple Task 4', status: 'OK', message: '' }]
+      }
+    });
+    expect(editable4.attributes.signType).toBe('SIMPLE_CONFIG');
+    expect(editable4.attributes.recordRef).toBeUndefined();
+  });
+
+  it('executes mixed CryptoPro and simple-sign batch in original order with a single selectCertificate prompt', async () => {
+    const rec1 = makeRecord('emodel/task@m1', { disp: 'Simple First' });
+    const rec2 = makeRecord('emodel/task@m2', { disp: 'Crypto Second' });
+    const rec3 = makeRecord('emodel/task@m3', { disp: 'Simple Third' });
+    const rec4 = makeRecord('emodel/task@m4', { disp: 'Crypto Fourth' });
+
+    const callOrder = [];
+    const savedByRecordRef = {};
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const editable = makeEditableRecord(ref, async () => {
+        callOrder.push(editable.attributes.recordRef);
+        savedByRecordRef[editable.attributes.recordRef] = editable;
+        return { id: ref };
+      });
+      return editable;
+    });
+
+    Records.query.mockResolvedValue({
+      records: [
+        { recordRef: 'emodel/task@m1', signMode: 'SIMPLE' },
+        { recordRef: 'emodel/task@m2', docs: ['emodel/file@2'], signType: 'QUALIFIED_ITEM' },
+        { recordRef: 'emodel/task@m3', signMode: 'SIMPLE', signType: 'PEP' },
+        { recordRef: 'emodel/task@m4', signMode: 'CRYPTO_PRO', docs: ['emodel/file@4'] }
+      ]
+    });
+
+    EsignService.selectCertificate.mockResolvedValue(MOCK_CERT);
+    EsignApi.getDocumentData.mockImplementation(async docRef => ({ records: [{ data: `B64_${docRef}` }] }));
+    EsignApi.getSignedDocument.mockImplementation(async (_thumb, b64) => `SIG(${b64})`);
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords([rec1, rec2, rec3, rec4], {
+      config: {
+        signType: 'ENHANCED',
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: {
+          type: 'mutation',
+          recordRef: 'my-app/sign-complete',
+          attributes: { outcome_sign: true }
+        }
+      }
+    });
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          { recordRef: 'emodel/task@m1', disp: 'Simple First', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@m2', disp: 'Crypto Second', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@m3', disp: 'Simple Third', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@m4', disp: 'Crypto Fourth', status: 'OK', message: '' }
+        ]
+      }
+    });
+    expect(callOrder).toEqual(['emodel/task@m1', 'emodel/task@m2', 'emodel/task@m3', 'emodel/task@m4']);
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+    expect(EsignApi.getDocumentData).toHaveBeenCalledTimes(2);
+    expect(EsignApi.getSignedDocument).toHaveBeenCalledTimes(2);
+    expect(EsignApi.verifySigned).toHaveBeenCalledTimes(2);
+
+    // Simple-sign items omit crypto fields
+    expect(savedByRecordRef['emodel/task@m1'].attributes.signType).toBe('ENHANCED');
+    expect(savedByRecordRef['emodel/task@m1'].attributes.signatures).toBeUndefined();
+    expect(savedByRecordRef['emodel/task@m1'].attributes.certOwner).toBeUndefined();
+    expect(savedByRecordRef['emodel/task@m3'].attributes.signType).toBe('PEP');
+    expect(savedByRecordRef['emodel/task@m3'].attributes.signatureBase64).toBeUndefined();
+
+    // Crypto items include signatures and cert metadata, honoring per-item signType -> config.signType
+    expect(savedByRecordRef['emodel/task@m2'].attributes.signType).toBe('QUALIFIED_ITEM');
+    expect(savedByRecordRef['emodel/task@m2'].attributes.signatureBase64).toBe('SIG(B64_emodel/file@2)');
+    expect(savedByRecordRef['emodel/task@m2'].attributes.certOwner).toBe('Ivanov Ivan');
+    expect(savedByRecordRef['emodel/task@m4'].attributes.signType).toBe('ENHANCED');
+    expect(savedByRecordRef['emodel/task@m4'].attributes.signatureBase64).toBe('SIG(B64_emodel/file@4)');
+
+    expect(rec1.update).toHaveBeenCalledTimes(1);
+    expect(rec2.update).toHaveBeenCalledTimes(1);
+    expect(rec3.update).toHaveBeenCalledTimes(1);
+    expect(rec4.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips selectCertificate and initializes getCadespluginApi when mixed batch CryptoPro entries all have explicit thumbprint', async () => {
+    const rec1 = makeRecord('emodel/task@t1', { disp: 'Simple Item' });
+    const rec2 = makeRecord('emodel/task@t2', { disp: 'Thumbprint Crypto Item' });
+
+    const saved = [];
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const editable = makeEditableRecord(ref);
+      saved.push(editable);
+      return editable;
+    });
+
+    Records.query.mockResolvedValue({
+      records: [
+        { recordRef: 'emodel/task@t1', signMode: 'SIMPLE' },
+        { recordRef: 'emodel/task@t2', docs: ['emodel/file@t2'], thumbprint: 'THUMB-EXP' }
+      ]
+    });
+
+    EsignApi.getCertificates.mockResolvedValue([
+      makeRawPluginCert({ thumbprint: 'THUMB-EXP', serialNumber: 'SER-EXP', cn: 'Explicit Signer' })
+    ]);
+    EsignApi.getDocumentData.mockResolvedValue({ records: [{ data: 'RE9DX1Qy' }] });
+    EsignApi.getSignedDocument.mockResolvedValue('SIG_T2');
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords([rec1, rec2], {
+      config: {
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+      }
+    });
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          { recordRef: 'emodel/task@t1', disp: 'Simple Item', status: 'OK', message: '' },
+          { recordRef: 'emodel/task@t2', disp: 'Thumbprint Crypto Item', status: 'OK', message: '' }
+        ]
+      }
+    });
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveLength(2);
+    expect(saved[0].attributes.recordRef).toBe('emodel/task@t1');
+    expect(saved[0].attributes.signType).toBe('SIMPLE');
+    expect(saved[0].attributes.certOwner).toBeUndefined();
+    expect(saved[1].attributes.recordRef).toBe('emodel/task@t2');
+    expect(saved[1].attributes.certOwner).toBe('Explicit Signer');
+    expect(saved[1].attributes.signatureBase64).toBe('SIG_T2');
+  });
+
+  it('aborts mixed batch cleanly with zero mutations for both simple-sign and CryptoPro items on certificate cancel', async () => {
+    const rec1 = makeRecord('emodel/task@c1', { disp: 'Simple First' });
+    const rec2 = makeRecord('emodel/task@c2', { disp: 'Crypto Second' });
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+
+    Records.query.mockResolvedValue({
+      records: [
+        { recordRef: 'emodel/task@c1', signMode: 'SIMPLE' },
+        { recordRef: 'emodel/task@c2', docs: ['emodel/file@c2'] }
+      ]
+    });
+    EsignService.selectCertificate.mockResolvedValue(null);
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords(
+      [rec1, rec2],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(result).toBe(false);
+    expect(batchContext.cancelled).toBe(true);
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+    expect(Records.getRecordToEdit).not.toHaveBeenCalled();
+    expect(EsignApi.getDocumentData).not.toHaveBeenCalled();
+    expect(EsignApi.getSignedDocument).not.toHaveBeenCalled();
+    expect(rec1.update).not.toHaveBeenCalled();
+    expect(rec2.update).not.toHaveBeenCalled();
+  });
+
+  it('rejects signMode=SIMPLE items with ERROR_SIMPLE_SIGN_UNSUPPORTED_OUTPUT when signOutput is esign-api', async () => {
+    const rec1 = makeRecord('emodel/task@e1', { disp: 'Simple Unsupported' });
+    const rec2 = makeRecord('emodel/task@e2', { disp: 'Crypto Supported' });
+
+    // 1. Pure simple-sign batch with esign-api -> zero CryptoPro calls, batchContext not cancelled
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+    Records.query.mockResolvedValueOnce({
+      records: [{ recordRef: 'emodel/task@e1', signMode: 'SIMPLE' }]
+    });
+
+    const executor = new GroupEsignAction();
+    const pureResult = await executor.execForRecords(
+      [rec1],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: { type: 'esign-api' }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(pureResult).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@e1',
+            disp: 'Simple Unsupported',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.simple-sign-unsupported-output'
+          }
+        ]
+      }
+    });
+    expect(batchContext.cancelled).toBe(false);
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).not.toHaveBeenCalled();
+    expect(EsignApi.sendSignedDocument).not.toHaveBeenCalled();
+
+    // 2. Mixed batch with esign-api -> simple-sign fails per item, CryptoPro item still signed
+    Records.query.mockResolvedValueOnce({
+      records: [
+        { recordRef: 'emodel/task@e1', signMode: 'SIMPLE' },
+        { recordRef: 'emodel/task@e2', docs: ['emodel/file@e2'] }
+      ]
+    });
+    EsignService.selectCertificate.mockResolvedValue(MOCK_CERT);
+    EsignApi.getDocumentData.mockResolvedValue({ records: [{ data: 'RE9DX0Uy' }] });
+    EsignApi.getSignedDocument.mockResolvedValue('SIG_E2');
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const mixedResult = await executor.execForRecords([rec1, rec2], {
+      config: {
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: { type: 'esign-api' }
+      }
+    });
+
+    expect(mixedResult).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@e1',
+            disp: 'Simple Unsupported',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.simple-sign-unsupported-output'
+          },
+          { recordRef: 'emodel/task@e2', disp: 'Crypto Supported', status: 'OK', message: '' }
+        ]
+      }
+    });
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+    expect(EsignApi.sendSignedDocument).toHaveBeenCalledTimes(1);
+    expect(rec1.update).not.toHaveBeenCalled();
+    expect(rec2.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails signMode=SIMPLE item with recs-query errorMessage before simple-sign handling with zero mutations', async () => {
+    const rec1 = makeRecord('emodel/task@err1', { disp: 'Blocked Simple Task' });
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+
+    Records.query.mockResolvedValue({
+      records: [
+        {
+          recordRef: 'emodel/task@err1',
+          signMode: 'SIMPLE',
+          errorMessage: 'Task already completed'
+        }
+      ]
+    });
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords(
+      [rec1],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@err1',
+            disp: 'Blocked Simple Task',
+            status: 'ERROR',
+            message: 'Task already completed'
+          }
+        ]
+      }
+    });
+    expect(batchContext.cancelled).toBe(false);
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(Records.getRecordToEdit).not.toHaveBeenCalled();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).not.toHaveBeenCalled();
+  });
+
+  it('preserves multi-chunk batchContext when chunk 1 is pure simple-sign and later chunks contain CryptoPro entries', async () => {
+    const rec1 = makeRecord('emodel/task@ch1', { disp: 'Chunk 1 Simple' });
+    const rec2 = makeRecord('emodel/task@ch2', { disp: 'Chunk 2 Crypto' });
+    const rec3 = makeRecord('emodel/task@ch3', { disp: 'Chunk 3 Crypto' });
+
+    Records.getRecordToEdit.mockImplementation(ref => makeEditableRecord(ref));
+    EsignService.selectCertificate.mockResolvedValue(MOCK_CERT);
+    EsignApi.getDocumentData.mockResolvedValue({ records: [{ data: 'RE9D' }] });
+    EsignApi.getSignedDocument.mockResolvedValue('SIG_CH');
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+    const action = {
+      config: {
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+      }
+    };
+
+    const executor = new GroupEsignAction();
+
+    // Chunk 1: pure simple-sign
+    Records.query.mockResolvedValueOnce({
+      records: [{ recordRef: 'emodel/task@ch1', signMode: 'SIMPLE' }]
+    });
+    const res1 = await executor.execForRecords([rec1], action, { batchContext });
+    expect(res1.data.results[0].status).toBe('OK');
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(batchContext.certificatePromise).toBeUndefined();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+
+    // Chunk 2: CryptoPro entry -> initializes esignModulesPromise and prompts selectCertificate once
+    Records.query.mockResolvedValueOnce({
+      records: [{ recordRef: 'emodel/task@ch2', docs: ['emodel/file@ch2'] }]
+    });
+    const res2 = await executor.execForRecords([rec2], action, { batchContext });
+    expect(res2.data.results[0].status).toBe('OK');
+    expect(batchContext.esignModulesPromise).toBeDefined();
+    expect(batchContext.certificatePromise).toBeDefined();
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+
+    // Chunk 3: CryptoPro entry -> reuses cached certificate without prompting again
+    Records.query.mockResolvedValueOnce({
+      records: [{ recordRef: 'emodel/task@ch3', docs: ['emodel/file@ch3'] }]
+    });
+    const res3 = await executor.execForRecords([rec3], action, { batchContext });
+    expect(res3.data.results[0].status).toBe('OK');
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+  });
+
+  it('defaults absent/empty recs-query signMode to CRYPTO_PRO and rejects unsupported signMode values per item', async () => {
+    const recMissing = makeRecord('emodel/task@sm1', { disp: 'Missing Mode' });
+    const recBlank = makeRecord('emodel/task@sm2', { disp: 'Blank Mode' });
+    const recUnknown = makeRecord('emodel/task@sm3', { disp: 'Unknown Mode' });
+    const recWrongCase = makeRecord('emodel/task@sm4', { disp: 'Wrong Case Mode' });
+    const recNonString = makeRecord('emodel/task@sm5', { disp: 'Non-String Mode' });
+    const recSimple = makeRecord('emodel/task@sm6', { disp: 'Simple Mode' });
+
+    const executor = new GroupEsignAction();
+
+    // 1. Batch with only unsupported signMode values -> fails per item without loading CryptoPro
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+    Records.query.mockResolvedValueOnce({
+      records: [
+        { recordRef: 'emodel/task@sm3', signMode: 'CLOUD_UNEP' },
+        { recordRef: 'emodel/task@sm4', signMode: 'simple' },
+        { recordRef: 'emodel/task@sm5', signMode: true }
+      ]
+    });
+
+    const invalidOnlyRes = await executor.execForRecords(
+      [recUnknown, recWrongCase, recNonString],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(invalidOnlyRes).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@sm3',
+            disp: 'Unknown Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          {
+            recordRef: 'emodel/task@sm4',
+            disp: 'Wrong Case Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          {
+            recordRef: 'emodel/task@sm5',
+            disp: 'Non-String Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          }
+        ]
+      }
+    });
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(Records.getRecordToEdit).not.toHaveBeenCalled();
+
+    // 2. Absent/null/blank signMode defaults to CRYPTO_PRO (requires docs); mixed batch still processes valid items in order
+    const saved = [];
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const editable = makeEditableRecord(ref);
+      saved.push(editable);
+      return editable;
+    });
+    Records.query.mockResolvedValueOnce({
+      records: [
+        { recordRef: 'emodel/task@sm1', docs: [] }, // omitted signMode -> CRYPTO_PRO -> ERROR_NO_DOCS_TO_SIGN
+        { recordRef: 'emodel/task@sm2', signMode: '   ', docs: ['emodel/file@sm2'] }, // blank -> CRYPTO_PRO -> OK
+        { recordRef: 'emodel/task@sm3', signMode: 'CLOUD_UNEP', docs: ['emodel/file@sm3'] }, // unsupported -> ERROR
+        { recordRef: 'emodel/task@sm6', signMode: 'SIMPLE' } // SIMPLE -> OK
+      ]
+    });
+    EsignService.selectCertificate.mockResolvedValue(MOCK_CERT);
+    EsignApi.getDocumentData.mockResolvedValue({ records: [{ data: 'RE9DX1NNMg==' }] });
+    EsignApi.getSignedDocument.mockResolvedValue('SIG_SM2');
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const mixedRes = await executor.execForRecords([recMissing, recBlank, recUnknown, recSimple], {
+      config: {
+        contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+        signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+      }
+    });
+
+    expect(mixedRes).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@sm1',
+            disp: 'Missing Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.no-docs-to-sign'
+          },
+          { recordRef: 'emodel/task@sm2', disp: 'Blank Mode', status: 'OK', message: '' },
+          {
+            recordRef: 'emodel/task@sm3',
+            disp: 'Unknown Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          { recordRef: 'emodel/task@sm6', disp: 'Simple Mode', status: 'OK', message: '' }
+        ]
+      }
+    });
+    expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+    expect(saved).toHaveLength(2);
+    expect(saved[0].attributes.recordRef).toBe('emodel/task@sm2');
+    expect(saved[0].attributes.signatureBase64).toBe('SIG_SM2');
+    expect(saved[1].attributes.recordRef).toBe('emodel/task@sm6');
+    expect(saved[1].attributes.signType).toBe('SIMPLE');
+    expect(saved[1].attributes.signatureBase64).toBeUndefined();
+  });
+
+  it('surfaces already-committed page/chunk results when mixed lazy signing cancels certificate selection on a later page or chunk', async () => {
+    registerAllActions();
+
+    const rec1 = makeRecord('emodel/task@lz1', { disp: 'Lazy Page 1 Simple' });
+    const rec2 = makeRecord('emodel/task@lz2', { disp: 'Lazy Page 2 Crypto' });
+    const resolveRec = r => {
+      const id = typeof r === 'string' ? r : r && r.id;
+      return id === 'emodel/task@lz1' ? rec1 : id === 'emodel/task@lz2' ? rec2 : makeRecord(id);
+    };
+    Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+
+    const saved = [];
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const ed = makeEditableRecord(ref);
+      saved.push(ed);
+      return ed;
+    });
+    EsignService.selectCertificate.mockResolvedValue(null);
+
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const { default: actionsApi } = await import('@/components/core/Records/actions/recordActionsApi');
+    const getActionsSpy = jest.spyOn(actionsApi, 'getActionsForRecords').mockResolvedValue({
+      actions: [{ id: 'group-esign-lazy', type: 'group-esign', features: { execForRecords: true } }],
+      records: [1, 1]
+    });
+    const { RecordActionsApi } = await import('@/api/recordActions');
+    const api = new RecordActionsApi();
+
+    try {
+      // 1. execForQuery (RecordsIterator): Page 1 SIMPLE commits, Page 2 CryptoPro cancels -> returns Page 1 RESULTS
+      let iterPage = 0;
+      Records.query.mockImplementation(async req => {
+        if (req.sourceId === 'emodel/task') {
+          iterPage += 1;
+          if (iterPage === 1) {
+            return { records: [{ id: 'emodel/task@lz1', _created: '2026-01-01T00:00:00Z' }], totalCount: 2 };
+          }
+          if (iterPage === 2) {
+            return { records: [{ id: 'emodel/task@lz2', _created: '2026-01-02T00:00:00Z' }], totalCount: 2 };
+          }
+          return { records: [], totalCount: 2 };
+        }
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        if (refs.includes('emodel/task@lz1')) {
+          return { records: [{ recordRef: 'emodel/task@lz1', signMode: 'SIMPLE' }] };
+        }
+        return { records: [{ recordRef: 'emodel/task@lz2', docs: ['emodel/file@lz2'] }] };
+      });
+
+      const queryPartialRes = await api.executeAction({
+        records: { sourceId: 'emodel/task', language: 'predicate', query: { t: 'eq', att: 'status', val: 'signing' } },
+        action: {
+          id: 'group-esign-lazy',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          execForQueryConfig: { execAsForRecords: true },
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(queryPartialRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@lz1', disp: 'Lazy Page 1 Simple', status: 'OK', message: '' }]
+        }
+      });
+      expect(saved).toHaveLength(1);
+      expect(saved[0].attributes.recordRef).toBe('emodel/task@lz1');
+      expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+      expect(rec1.update).toHaveBeenCalled();
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(queryPartialRes, expect.any(Object));
+
+      // 2. byBatch (execForRecordsBatchSize=1): Chunk 1 SIMPLE commits, Chunk 2 CryptoPro cancels -> returns Chunk 1 RESULTS
+      jest.clearAllMocks();
+      saved.length = 0;
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      Records.getRecordToEdit.mockImplementation(ref => {
+        const ed = makeEditableRecord(ref);
+        saved.push(ed);
+        return ed;
+      });
+      EsignService.selectCertificate.mockResolvedValue(null);
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        if (refs.includes('emodel/task@lz1')) {
+          return { records: [{ recordRef: 'emodel/task@lz1', signMode: 'SIMPLE' }] };
+        }
+        return { records: [{ recordRef: 'emodel/task@lz2', docs: ['emodel/file@lz2'] }] };
+      });
+
+      const batchPartialRes = await api.executeAction({
+        records: ['emodel/task@lz1', 'emodel/task@lz2'],
+        action: {
+          id: 'group-esign-lazy',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(batchPartialRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@lz1', disp: 'Lazy Page 1 Simple', status: 'OK', message: '' }]
+        }
+      });
+      expect(saved).toHaveLength(1);
+      expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Control: Chunk 1 has only pre-signing ERROR (zero committed mutations), Chunk 2 cancels -> returns false, no result modal
+      jest.clearAllMocks();
+      saved.length = 0;
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      EsignService.selectCertificate.mockResolvedValue(null);
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        if (refs.includes('emodel/task@lz1')) {
+          return { records: [{ recordRef: 'emodel/task@lz1', errorMessage: 'Rejected before signing' }] };
+        }
+        return { records: [{ recordRef: 'emodel/task@lz2', docs: ['emodel/file@lz2'] }] };
+      });
+
+      const errorThenCancelRes = await api.executeAction({
+        records: ['emodel/task@lz1', 'emodel/task@lz2'],
+        action: {
+          id: 'group-esign-lazy',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(errorThenCancelRes).toBe(false);
+      expect(saved).toHaveLength(0);
+      expect(EsignService.selectCertificate).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).not.toHaveBeenCalled();
+    } finally {
+      showResultSpy.mockRestore();
+      getActionsSpy.mockRestore();
+    }
+  });
+
+  it('R4-02: handles non-primitive signMode objects (including toString:null and arrays) per item without aborting sibling SIMPLE entries', async () => {
+    const recNullToString = makeRecord('emodel/task@obj1', { disp: 'Object Null ToString' });
+    const recNullProto = makeRecord('emodel/task@obj2', { disp: 'Null Prototype Object' });
+    const recArray = makeRecord('emodel/task@obj3', { disp: 'Array Mode' });
+    const recValidSimple = makeRecord('emodel/task@obj4', { disp: 'Valid Simple Sibling' });
+
+    const saved = [];
+    Records.getRecordToEdit.mockImplementation(ref => {
+      const editable = makeEditableRecord(ref);
+      saved.push(editable);
+      return editable;
+    });
+
+    Records.query.mockResolvedValueOnce({
+      records: [
+        { recordRef: 'emodel/task@obj1', signMode: { toString: null } },
+        { recordRef: 'emodel/task@obj2', signMode: Object.create(null) },
+        { recordRef: 'emodel/task@obj3', signMode: [{ toString: null }] },
+        { recordRef: 'emodel/task@obj4', signMode: 'SIMPLE' }
+      ]
+    });
+
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords(
+      [recNullToString, recNullProto, recArray, recValidSimple],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@obj1',
+            disp: 'Object Null ToString',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          {
+            recordRef: 'emodel/task@obj2',
+            disp: 'Null Prototype Object',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          {
+            recordRef: 'emodel/task@obj3',
+            disp: 'Array Mode',
+            status: 'ERROR',
+            message: 'record-action.group-esign.error.unsupported-sign-mode'
+          },
+          {
+            recordRef: 'emodel/task@obj4',
+            disp: 'Valid Simple Sibling',
+            status: 'OK',
+            message: ''
+          }
+        ]
+      }
+    });
+    expect(batchContext.cancelled).toBe(false);
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).not.toHaveBeenCalled();
+    expect(saved).toHaveLength(1);
+    expect(saved[0].attributes.recordRef).toBe('emodel/task@obj4');
+    expect(saved[0].attributes.signType).toBe('SIMPLE');
+    expect(recValidSimple.update).toHaveBeenCalledTimes(1);
+    expect(infoDialogs).toHaveLength(0);
+  });
+
+  it('R4-01: preserves already-committed SIMPLE results during parallel byBatch cancellation across delayed showPreviewRecords and mid-chunk save, while preserving noResultModal', async () => {
+    registerAllActions();
+
+    const rec1 = makeRecord('emodel/task@p1', { disp: 'Parallel 1 Simple' });
+    const rec2 = makeRecord('emodel/task@p2', { disp: 'Parallel 2 Simple' });
+    const rec3 = makeRecord('emodel/task@p3', { disp: 'Parallel 3 Crypto/Simple' });
+    const rec4 = makeRecord('emodel/task@p4', { disp: 'Parallel 4 Simple' });
+    const rec5 = makeRecord('emodel/task@p5', { disp: 'Parallel 5 Crypto' });
+    const byId = {
+      'emodel/task@p1': rec1,
+      'emodel/task@p2': rec2,
+      'emodel/task@p3': rec3,
+      'emodel/task@p4': rec4,
+      'emodel/task@p5': rec5
+    };
+    const resolveRec = r => {
+      const id = typeof r === 'string' ? r : r && r.id;
+      return byId[id] || makeRecord(id);
+    };
+    Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+
+    const previewHide = jest.fn();
+    const showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords');
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const { default: actionsApi } = await import('@/components/core/Records/actions/recordActionsApi');
+    const getActionsSpy = jest.spyOn(actionsApi, 'getActionsForRecords');
+    const { RecordActionsApi } = await import('@/api/recordActions');
+    const api = new RecordActionsApi();
+
+    try {
+      // 1. Parallel batchSize=1, parallel=2 on 3 records: worker 1 commits p1 and pauses on showPreviewRecords({forRecords}),
+      //    worker 2 cancels cert on p3 -> p1 result is preserved & shown, p2 is never processed
+      let releasePreview;
+      const previewPaused = new Promise(resolve => {
+        showPreviewSpy.mockImplementation(async (_recs, opts) => {
+          if (opts && opts.forRecords) {
+            resolve();
+            await new Promise(r => {
+              releasePreview = r;
+            });
+          }
+          return { hide: previewHide };
+        });
+      });
+
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-par', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1]
+      });
+
+      const saved1 = [];
+      Records.getRecordToEdit.mockImplementation(ref => {
+        const ed = makeEditableRecord(ref);
+        saved1.push(ed);
+        return ed;
+      });
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await previewPaused;
+        setTimeout(() => releasePreview(), 0);
+        return null;
+      });
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@p3' ? { recordRef: ref, docs: ['emodel/file@p3'] } : { recordRef: ref, signMode: 'SIMPLE' }
+          )
+        };
+      });
+
+      const previewCancelRes = await api.executeAction({
+        records: ['emodel/task@p1', 'emodel/task@p2', 'emodel/task@p3'],
+        action: {
+          id: 'group-esign-par',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(previewCancelRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@p1', disp: 'Parallel 1 Simple', status: 'OK', message: '' }]
+        }
+      });
+      expect(saved1.map(ed => ed.attributes.recordRef)).toEqual(['emodel/task@p1']);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(rec3.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(previewCancelRes, expect.any(Object));
+
+      // 2. Parallel batchSize=2, parallel=2 on 5 records: chunk 1 commits p1 and pauses during p2.save(),
+      //    worker 2 cancels cert on p5 -> p1 and p2 are updated & returned in RESULTS, chunk 2 (p3/p4) never runs
+      jest.clearAllMocks();
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      showPreviewSpy.mockResolvedValue({ hide: previewHide });
+      showResultSpy.mockResolvedValue(true);
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-par', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1, 1, 1]
+      });
+
+      let releaseSecondSave;
+      const secondSaveEntered = new Promise(resolve => {
+        let saveCount = 0;
+        Records.getRecordToEdit.mockImplementation(ref => {
+          const ed = makeEditableRecord(ref, async () => {
+            saveCount += 1;
+            if (saveCount === 2) {
+              resolve();
+              await new Promise(r => {
+                releaseSecondSave = r;
+              });
+            }
+            return { id: ref };
+          });
+          return ed;
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await secondSaveEntered;
+        setTimeout(() => releaseSecondSave(), 0);
+        return null;
+      });
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@p5' ? { recordRef: ref, docs: ['emodel/file@p5'] } : { recordRef: ref, signMode: 'SIMPLE' }
+          )
+        };
+      });
+
+      const midChunkCancelRes = await api.executeAction({
+        records: ['emodel/task@p1', 'emodel/task@p2', 'emodel/task@p3', 'emodel/task@p4', 'emodel/task@p5'],
+        action: {
+          id: 'group-esign-par',
+          type: 'group-esign',
+          execForRecordsBatchSize: 2,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(midChunkCancelRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [
+            { recordRef: 'emodel/task@p1', disp: 'Parallel 1 Simple', status: 'OK', message: '' },
+            { recordRef: 'emodel/task@p2', disp: 'Parallel 2 Simple', status: 'OK', message: '' }
+          ]
+        }
+      });
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).toHaveBeenCalledTimes(1);
+      expect(rec3.update).not.toHaveBeenCalled();
+      expect(rec4.update).not.toHaveBeenCalled();
+      expect(rec5.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(midChunkCancelRes, expect.any(Object));
+
+      // 3. Control with noResultModal=true: mid-chunk cancel refreshes committed records, stops further sends, returns false, skips showResult
+      jest.clearAllMocks();
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      showPreviewSpy.mockResolvedValue({ hide: previewHide });
+      showResultSpy.mockResolvedValue(true);
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-par', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1, 1, 1]
+      });
+
+      let releaseNoModalSave;
+      const noModalSaveEntered = new Promise(resolve => {
+        let saveCount = 0;
+        Records.getRecordToEdit.mockImplementation(ref =>
+          makeEditableRecord(ref, async () => {
+            saveCount += 1;
+            if (saveCount === 1) {
+              resolve();
+              await new Promise(r => {
+                releaseNoModalSave = r;
+              });
+            }
+            return { id: ref };
+          })
+        );
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await noModalSaveEntered;
+        setTimeout(() => releaseNoModalSave(), 0);
+        return null;
+      });
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@p5' ? { recordRef: ref, docs: ['emodel/file@p5'] } : { recordRef: ref, signMode: 'SIMPLE' }
+          )
+        };
+      });
+
+      const noModalCancelRes = await api.executeAction({
+        records: ['emodel/task@p1', 'emodel/task@p2', 'emodel/task@p3', 'emodel/task@p4', 'emodel/task@p5'],
+        action: {
+          id: 'group-esign-par',
+          type: 'group-esign',
+          execForRecordsBatchSize: 2,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            noResultModal: true,
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(noModalCancelRes).toBe(false);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(rec3.update).not.toHaveBeenCalled();
+      expect(rec4.update).not.toHaveBeenCalled();
+      expect(rec5.update).not.toHaveBeenCalled();
+      expect(showResultSpy).not.toHaveBeenCalled();
+
+      // 4. Parallel cancel while rec2 awaits .disp before getRecordToEdit/save -> only rec1 saved, updated, and returned
+      jest.clearAllMocks();
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      showPreviewSpy.mockResolvedValue({ hide: previewHide });
+      showResultSpy.mockResolvedValue(true);
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-par', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1, 1, 1]
+      });
+
+      const savedDispBarrier = [];
+      Records.getRecordToEdit.mockImplementation(ref => {
+        const ed = makeEditableRecord(ref);
+        savedDispBarrier.push(ed);
+        return ed;
+      });
+
+      let releaseRec2Disp;
+      const rec2DispEntered = new Promise(resolve => {
+        rec2.load.mockImplementation(async att => {
+          if (att === '.disp') {
+            resolve();
+            await new Promise(r => {
+              releaseRec2Disp = r;
+            });
+            return 'Parallel 2 Simple';
+          }
+          return null;
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await rec2DispEntered;
+        setTimeout(() => releaseRec2Disp(), 0);
+        return null;
+      });
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@p5' ? { recordRef: ref, docs: ['emodel/file@p5'] } : { recordRef: ref, signMode: 'SIMPLE' }
+          )
+        };
+      });
+
+      const dispCancelRes = await api.executeAction({
+        records: ['emodel/task@p1', 'emodel/task@p2', 'emodel/task@p3', 'emodel/task@p4', 'emodel/task@p5'],
+        action: {
+          id: 'group-esign-par',
+          type: 'group-esign',
+          execForRecordsBatchSize: 2,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'mutation', recordRef: 'my-app/sign-complete' }
+          }
+        }
+      });
+
+      expect(dispCancelRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@p1', disp: 'Parallel 1 Simple', status: 'OK', message: '' }]
+        }
+      });
+      expect(savedDispBarrier.map(ed => ed.attributes.recordRef)).toEqual(['emodel/task@p1']);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(rec3.update).not.toHaveBeenCalled();
+      expect(rec4.update).not.toHaveBeenCalled();
+      expect(rec5.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(dispCancelRes, expect.any(Object));
+
+      // 5. Parallel cancel while rec2 awaits replaceAttributeValues before getRecordToEdit/save -> only rec1 saved, updated, and returned
+      jest.clearAllMocks();
+      rec2.load.mockImplementation(async att => (att === '.disp' ? 'Parallel 2 Simple' : null));
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      showPreviewSpy.mockResolvedValue({ hide: previewHide });
+      showResultSpy.mockResolvedValue(true);
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-par', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1, 1, 1]
+      });
+
+      const savedReplaceBarrier = [];
+      Records.getRecordToEdit.mockImplementation(ref => {
+        const ed = makeEditableRecord(ref);
+        savedReplaceBarrier.push(ed);
+        return ed;
+      });
+
+      let releaseRec2Replace;
+      const rec2ReplaceEntered = new Promise(resolve => {
+        replaceAttributeValues.mockImplementation(async (value, record) => {
+          if (record && record.id === 'emodel/task@p2' && value && value.outcome_sign !== undefined) {
+            resolve();
+            await new Promise(r => {
+              releaseRec2Replace = r;
+            });
+          }
+          return value;
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await rec2ReplaceEntered;
+        setTimeout(() => releaseRec2Replace(), 0);
+        return null;
+      });
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@p5' ? { recordRef: ref, docs: ['emodel/file@p5'] } : { recordRef: ref, signMode: 'SIMPLE' }
+          )
+        };
+      });
+
+      const replaceCancelRes = await api.executeAction({
+        records: ['emodel/task@p1', 'emodel/task@p2', 'emodel/task@p3', 'emodel/task@p4', 'emodel/task@p5'],
+        action: {
+          id: 'group-esign-par',
+          type: 'group-esign',
+          execForRecordsBatchSize: 2,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: {
+              type: 'mutation',
+              recordRef: 'my-app/sign-complete',
+              attributes: { outcome_sign: true }
+            }
+          }
+        }
+      });
+
+      expect(replaceCancelRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@p1', disp: 'Parallel 1 Simple', status: 'OK', message: '' }]
+        }
+      });
+      expect(savedReplaceBarrier.map(ed => ed.attributes.recordRef)).toEqual(['emodel/task@p1']);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(rec3.update).not.toHaveBeenCalled();
+      expect(rec4.update).not.toHaveBeenCalled();
+      expect(rec5.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(replaceCancelRes, expect.any(Object));
+    } finally {
+      replaceAttributeValues.mockImplementation(async value => value);
+      showPreviewSpy.mockRestore();
+      showResultSpy.mockRestore();
+      getActionsSpy.mockRestore();
+    }
+  });
+
+  it('R6-01: reports partial esign-api cancellation as ERROR with record.update without sending remaining docs, while preserving OK on last-doc cancel and noResultModal', async () => {
+    registerAllActions();
+
+    const rec1 = makeRecord('emodel/task@es1', { disp: 'Multi-Doc Thumbprint Task' });
+    const recIdle = makeRecord('emodel/task@es-idle', { disp: 'Queued Next Chunk Task' });
+    const rec2 = makeRecord('emodel/task@es2', { disp: 'Second Worker Manual Cert Task' });
+    const byId = {
+      'emodel/task@es1': rec1,
+      'emodel/task@es-idle': recIdle,
+      'emodel/task@es2': rec2
+    };
+    const resolveRec = r => {
+      const id = typeof r === 'string' ? r : r && r.id;
+      return byId[id] || makeRecord(id);
+    };
+    Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+
+    const previewHide = jest.fn();
+    const showPreviewSpy = jest.spyOn(DetailActionResult, 'showPreviewRecords').mockResolvedValue({ hide: previewHide });
+    const showResultSpy = jest.spyOn(DetailActionResult, 'showResult').mockResolvedValue(true);
+    const { default: actionsApi } = await import('@/components/core/Records/actions/recordActionsApi');
+    const getActionsSpy = jest.spyOn(actionsApi, 'getActionsForRecords').mockResolvedValue({
+      actions: [{ id: 'group-esign-r6', type: 'group-esign', features: { execForRecords: true } }],
+      records: [1, 1, 1]
+    });
+    const { RecordActionsApi } = await import('@/api/recordActions');
+    const api = new RecordActionsApi();
+
+    const setupRecsQueryAndCrypto = () => {
+      Records.get.mockImplementation(refs => (Array.isArray(refs) ? refs.map(resolveRec) : resolveRec(refs)));
+      showPreviewSpy.mockResolvedValue({ hide: previewHide });
+      showResultSpy.mockResolvedValue(true);
+      getActionsSpy.mockResolvedValue({
+        actions: [{ id: 'group-esign-r6', type: 'group-esign', features: { execForRecords: true } }],
+        records: [1, 1, 1]
+      });
+      EsignApi.getCertificates.mockResolvedValue([makeRawPluginCert({ thumbprint: 'THUMB-R6', serialNumber: 'SER-R6', cn: 'R6 Signer' })]);
+      EsignApi.getDocumentData.mockImplementation(async docRef => ({ records: [{ data: `B64_${docRef}` }] }));
+      EsignApi.getSignedDocument.mockImplementation(async (_thumb, b64) => `SIG(${b64})`);
+      EsignApi.verifySigned.mockResolvedValue(true);
+      Records.query.mockImplementation(async req => {
+        const refs = (req && req.query && req.query.recordRefs) || [];
+        return {
+          records: refs.map(ref =>
+            ref === 'emodel/task@es1'
+              ? { recordRef: ref, docs: ['emodel/file@es1-a', 'emodel/file@es1-b'], thumbprint: 'THUMB-R6' }
+              : { recordRef: ref, docs: [`emodel/file@${ref.split('@')[1]}`] }
+          )
+        };
+      });
+    };
+
+    try {
+      // 1. Cancel during 1st of 2 sendSignedDocument calls -> 2nd doc NOT sent, rec1 updated, ERROR_SIGN_PARTIALLY_CANCELLED returned & shown
+      setupRecsQueryAndCrypto();
+      let releaseFirstSend;
+      const firstSendEntered = new Promise(resolve => {
+        let sendCalls = 0;
+        EsignApi.sendSignedDocument.mockImplementation(async () => {
+          sendCalls += 1;
+          if (sendCalls === 1) {
+            resolve();
+            await new Promise(r => {
+              releaseFirstSend = r;
+            });
+          }
+          return { success: true };
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await firstSendEntered;
+        setTimeout(() => releaseFirstSend(), 0);
+        return null;
+      });
+
+      const partialRes = await api.executeAction({
+        records: ['emodel/task@es1', 'emodel/task@es-idle', 'emodel/task@es2'],
+        action: {
+          id: 'group-esign-r6',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'esign-api' }
+          }
+        }
+      });
+
+      expect(partialRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [
+            {
+              recordRef: 'emodel/task@es1',
+              disp: 'Multi-Doc Thumbprint Task',
+              status: 'ERROR',
+              message: 'record-action.group-esign.error.sign-partially-cancelled'
+            }
+          ]
+        }
+      });
+      expect(EsignApi.sendSignedDocument).toHaveBeenCalledTimes(1);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(recIdle.update).not.toHaveBeenCalled();
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(partialRes, expect.any(Object));
+
+      // 2. Control: cancel during 2nd (last) sendSignedDocument call -> both docs confirmed, rec1 updated, status OK
+      jest.clearAllMocks();
+      setupRecsQueryAndCrypto();
+      let releaseSecondSend;
+      const secondSendEntered = new Promise(resolve => {
+        let sendCalls = 0;
+        EsignApi.sendSignedDocument.mockImplementation(async () => {
+          sendCalls += 1;
+          if (sendCalls === 2) {
+            resolve();
+            await new Promise(r => {
+              releaseSecondSend = r;
+            });
+          }
+          return { success: true };
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await secondSendEntered;
+        setTimeout(() => releaseSecondSend(), 0);
+        return null;
+      });
+
+      const lastDocCancelRes = await api.executeAction({
+        records: ['emodel/task@es1', 'emodel/task@es-idle', 'emodel/task@es2'],
+        action: {
+          id: 'group-esign-r6',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'esign-api' }
+          }
+        }
+      });
+
+      expect(lastDocCancelRes).toEqual({
+        type: ResultTypes.RESULTS,
+        data: {
+          results: [{ recordRef: 'emodel/task@es1', disp: 'Multi-Doc Thumbprint Task', status: 'OK', message: '' }]
+        }
+      });
+      expect(EsignApi.sendSignedDocument).toHaveBeenCalledTimes(2);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(recIdle.update).not.toHaveBeenCalled();
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(showResultSpy).toHaveBeenCalledTimes(1);
+      expect(showResultSpy).toHaveBeenCalledWith(lastDocCancelRes, expect.any(Object));
+
+      // 3. Control with noResultModal=true: cancel during 1st of 2 sendSignedDocument calls -> 2nd doc NOT sent, rec1 updated, returns false, skips showResult
+      jest.clearAllMocks();
+      setupRecsQueryAndCrypto();
+      let releaseNoModalSend;
+      const noModalSendEntered = new Promise(resolve => {
+        let sendCalls = 0;
+        EsignApi.sendSignedDocument.mockImplementation(async () => {
+          sendCalls += 1;
+          if (sendCalls === 1) {
+            resolve();
+            await new Promise(r => {
+              releaseNoModalSend = r;
+            });
+          }
+          return { success: true };
+        });
+      });
+
+      EsignService.selectCertificate.mockImplementation(async () => {
+        await noModalSendEntered;
+        setTimeout(() => releaseNoModalSend(), 0);
+        return null;
+      });
+
+      const noModalPartialRes = await api.executeAction({
+        records: ['emodel/task@es1', 'emodel/task@es-idle', 'emodel/task@es2'],
+        action: {
+          id: 'group-esign-r6',
+          type: 'group-esign',
+          execForRecordsBatchSize: 1,
+          execForRecordsParallelBatchesCount: 2,
+          config: {
+            noResultModal: true,
+            contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+            signOutput: { type: 'esign-api' }
+          }
+        }
+      });
+
+      expect(noModalPartialRes).toBe(false);
+      expect(EsignApi.sendSignedDocument).toHaveBeenCalledTimes(1);
+      expect(rec1.update).toHaveBeenCalledTimes(1);
+      expect(recIdle.update).not.toHaveBeenCalled();
+      expect(rec2.update).not.toHaveBeenCalled();
+      expect(showResultSpy).not.toHaveBeenCalled();
+    } finally {
+      showPreviewSpy.mockRestore();
+      showResultSpy.mockRestore();
+      getActionsSpy.mockRestore();
+    }
   });
 
   it('keeps symmetric group-esign i18n keys in ru.json and en.json with zero progress/summary/legacy keys', () => {
