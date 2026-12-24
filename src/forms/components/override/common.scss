@@ -193,10 +193,15 @@
   }
 
   /* error message TODO */
-  .invalid-feedback {
+  .invalid-feedback,
+  .formio-empty-required {
     color: $color-red-1;
     font-size: $font-size-small;
     margin-top: 0.5rem;
+  }
+
+  .formio-empty-required {
+    width: 100%;
   }
 
   .loader-wrapper {

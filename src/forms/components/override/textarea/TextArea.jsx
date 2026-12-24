@@ -14,6 +14,7 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { Provider } from 'react-redux';
 
+import { refreshEmptyRequired } from '../../../emptyRequired';
 import { overrideTriggerChange } from '../misc';
 import { applyTextNormalizeWhitespace } from '../textfield/TextField';
 
@@ -1113,6 +1114,7 @@ export default class TextAreaComponent extends FormIOTextAreaComponent {
       // that change "hidden") triggers redraw(), but super.redraw() would destroy
       // and recreate the editor. Instead, just sync the DOM visibility.
       this.showElement(this.visible && !this.component.hidden);
+      refreshEmptyRequired(this.root, this);
       return;
     }
 

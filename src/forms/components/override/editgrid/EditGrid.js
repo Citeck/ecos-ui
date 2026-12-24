@@ -5,6 +5,8 @@ import clone from 'lodash/clone';
 import get from 'lodash/get';
 import isEmpty from 'lodash/isEmpty';
 
+import { refreshEmptyRequired, syncEmptyRequiredMessage } from '../../../emptyRequired';
+
 export default class EditGridComponent extends FormIOEditGridComponent {
   getCancelButton(rowIndex) {
     if (!this.component.cancelRow) {
@@ -23,6 +25,20 @@ export default class EditGridComponent extends FormIOEditGridComponent {
       },
       this.component.cancelRow || 'Cancel'
     );
+  }
+
+  // Opening and closing a row rebuilds the table without a change of the form (COREDEV-603)
+  buildTable(...args) {
+    const result = super.buildTable(...args);
+
+    refreshEmptyRequired(this.root, this);
+
+    return result;
+  }
+
+  setCustomValidity(message, dirty) {
+    super.setCustomValidity(message, dirty);
+    syncEmptyRequiredMessage(this);
   }
 
   createRow(row, rowIndex) {
