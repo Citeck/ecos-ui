@@ -2,6 +2,7 @@ import { URL, SourcesId } from '@citeck/constants';
 import { DashboardTypes } from '@citeck/constants/dashboard';
 import classNames from 'classnames';
 import cloneDeep from 'lodash/cloneDeep';
+import find from 'lodash/find';
 import get from 'lodash/get';
 import isArray from 'lodash/isArray';
 import isEmpty from 'lodash/isEmpty';
@@ -15,12 +16,12 @@ import Dashboard from '../Dashboard/Dashboard';
 
 import Structure from './components/Structure';
 
-import { getDashboardConfig, getDashboardTitle, saveDashboardConfig, setLoading } from '@/actions/dashboard';
+import { getDashboardConfig, saveDashboardConfig, setLoading } from '@/actions/dashboard';
 import { setSelectedPerson } from '@/actions/orgstructure';
 import { OrgStructApi } from '@/api/orgStruct';
 import { DndUtils } from '@/components/common/DragAndDrop';
 import Layout from '@/components/layout/Layout';
-import { ScrollArrow, Tabs } from '@/components/common';
+import { Loader, ScrollArrow, Tabs } from '@/components/common';
 import { OrgstructProvider } from '@/components/common/Orgstruct/OrgstructContext';
 import {
   AUTHORITY_TYPE_GROUP,
@@ -33,6 +34,7 @@ import {
 import { decodeLink, getSearchParams, getSortedUrlParams, pushHistoryLink, replaceHistoryLink, updateCurrentUrl } from '@/helpers/urls';
 import { t } from '@/helpers/util';
 import { selectDashboardConfigVersion } from '@/selectors/dashboard';
+import { selectSelectedPerson } from '@/selectors/orgstructure';
 import DashboardService from '@/services/dashboard';
 import PageTabList from '@/services/pageTabs/PageTabList';
 
@@ -67,6 +69,7 @@ const controlProps = {
 
 const Labels = {
   NO_DATA_TEXT: 'orgstructure-page-no-picked-person-hint',
+  LOAD_FAILED: 'dashboard.error.get-config',
   BACK_TO_ORGSTRUCT: 'orgstructure-page-back-link'
 };
 
@@ -127,23 +130,19 @@ class Orgstructure extends React.Component {
   }
 
   componentDidMount() {
-    const { onSelectPerson, getDashboardConfig, getDashboardTitle, setLoading } = this.props;
-    const { recordRef = '' } = getSearchParams() || {};
+    const { config, recordRef, setLoading } = this.props;
+
+    // The store may still hold the dashboard of another person, and the tab was looked for among its tabs
+    if (!isEmpty(config) && this.addressPerson !== recordRef) {
+      this.setState({ activeTab: this.addressTab });
+    }
 
     setLoading(true);
-
-    if (recordRef && recordRef.startsWith(SourcesId.PERSON)) {
-      getDashboardTitle({ recordRef });
-      getDashboardConfig({ recordRef });
-
-      onSelectPerson(recordRef);
-    } else {
-      getDashboardConfig({ recordRef: '' });
-    }
+    this.openPerson(this.addressPerson);
   }
 
   shouldComponentUpdate(nextProps, nextState) {
-    const { recordRef, dashboardType, identificationId } = this.props;
+    const { recordRef, dashboardType, identificationId, isLoading, warningMessage, isActiveTab } = this.props;
     const { urlParams, activeTab, config } = this.state;
 
     if (nextState.urlParams !== urlParams || nextState.activeTab !== activeTab) {
@@ -162,25 +161,56 @@ class Orgstructure extends React.Component {
       return true;
     }
 
+    if (nextProps.isLoading !== isLoading || nextProps.warningMessage !== warningMessage || nextProps.isActiveTab !== isActiveTab) {
+      return true;
+    }
+
     return false;
   }
 
   componentDidUpdate(prevProps, prevState, snapshot) {
-    const { config, recordRef, onSelectPerson, getDashboardConfig } = this.props;
-
-    const searchParams = new URLSearchParams(window.location.search);
+    const { config, recordRef, tabId, isLoading, isActiveTab, warningMessage, getDashboardConfig } = this.props;
     // Only the address of this page tells whether a person is picked: while the tab is being left
     // (browser Back) it renders once more under the address of the next page, which has no recordRef
-    const isOwnAddress = window.location.pathname.includes(URL.ORGSTRUCTURE);
+    // A hidden tab renders under the address of the active one, which may be another orgstructure page
+    const isOwnAddress = window.location.pathname.includes(URL.ORGSTRUCTURE) && (!tabId || PageTabList.isActiveTab(tabId));
 
-    if (isOwnAddress && !searchParams.get('recordRef') && !!recordRef) {
-      onSelectPerson('');
-      // The page goes back to its own dashboard, which opens on its first tab whatever tab the person's was on
-      this.setState({ activeTab: 0 });
-      getDashboardConfig({ recordRef: '' });
+    // While the page tab is hidden, the address belongs to another page and may look the same
+    const isAddressChanged = prevState.urlParams !== this.state.urlParams || (isActiveTab && !prevProps.isActiveTab);
+
+    // The page tab reopens by its own link, and browser Back changes the address alone
+    if (isOwnAddress && isAddressChanged) {
+      Dashboard.updateTabLink();
     }
 
-    if (!isEmpty(config)) {
+    if (isOwnAddress && this.addressPerson !== recordRef) {
+      // The other dashboard opens on the tab named by the address, whatever tab the previous one was on
+      this.setState({ activeTab: this.addressTab });
+      this.openPerson(this.addressPerson);
+
+      return;
+    }
+
+    // Dashboards of all page tabs share one request: a dashboard opened meanwhile has abandoned the loading of this one
+    if (isActiveTab && !prevProps.isActiveTab && isLoading) {
+      getDashboardConfig({ recordRef });
+    }
+
+    // Browser Back may lead to another tab of the same person. Only a change of the address counts: a click on
+    // a tab changes the state first, and the address after it
+    if (isOwnAddress && isAddressChanged) {
+      const { activeTab, activeLayoutId } = getSearchParams();
+      const { addressTab } = this;
+      const isNamedByLayout = isNil(activeTab) && !!activeLayoutId;
+
+      if (!isNamedByLayout && !isNil(this.state.activeTab) && this.state.activeTab !== addressTab) {
+        this.setState({ activeTab: addressTab });
+      }
+    }
+
+    // Until the matching dashboard arrives, its tabs are unknown: the address must not be checked against the other
+    // ones. The store holds the dashboard of the previous person while the next one is loading or is not available
+    if (isOwnAddress && !isEmpty(config) && this.isDashboardForSelection && !isLoading && !warningMessage) {
       const activeTabIndex = get(queryString.parse(decodeLink(window.location.search)), 'activeTab');
       const layoutId = get(queryString.parse(decodeLink(window.location.search)), 'activeLayoutId');
       const isExistLayout = isArray(config) && !isNil(activeTabIndex) && !!config[Number(activeTabIndex)];
@@ -192,8 +222,11 @@ class Orgstructure extends React.Component {
       if (isNil(activeTabIndex) && !!layoutId) {
         const searchParams = queryString.parse(window.location.search);
         const tabIndex = config.findIndex(layout => layout.id === layoutId);
-        searchParams.activeTab = tabIndex === -1 ? 0 : tabIndex;
         delete searchParams.activeLayoutId;
+
+        if (config.length > 1) {
+          searchParams.activeTab = tabIndex === -1 ? 0 : tabIndex;
+        }
 
         this.setState(
           {
@@ -203,6 +236,29 @@ class Orgstructure extends React.Component {
         );
       }
     }
+  }
+
+  get addressTab() {
+    return Number(get(getSearchParams(), 'activeTab')) || 0;
+  }
+
+  /**
+   * The person named by the address, or an empty string when nobody is picked.
+   */
+  get addressPerson() {
+    const recordRef = get(getSearchParams(), 'recordRef') || '';
+
+    return recordRef.startsWith(SourcesId.PERSON) ? recordRef : '';
+  }
+
+  openPerson(person) {
+    const { recordRef, onSelectPerson, getDashboardConfig } = this.props;
+
+    if (person !== recordRef) {
+      onSelectPerson(person);
+    }
+
+    getDashboardConfig({ recordRef: person });
   }
 
   clearSelectPerson = () => {
@@ -342,6 +398,10 @@ class Orgstructure extends React.Component {
   setActiveLink = (activeTabIndex, tabs) => {
     const searchParams = queryString.parse(window.location.search);
 
+    // The tab is named by its index from now on, and a lone one is not named at all
+    delete searchParams.activeLayoutId;
+    delete searchParams.activeTab;
+
     if (tabs && tabs.length > 1) {
       searchParams.activeTab = activeTabIndex;
     }
@@ -353,15 +413,16 @@ class Orgstructure extends React.Component {
     const { urlParams } = this.state;
     const prevSearchParams = queryString.parse(urlParams);
     const isEqualLayoutIndexes = get(prevSearchParams, 'activeTab', '') === get(searchParams, 'activeTab');
+    const search = decodeLink(queryString.stringify(searchParams));
 
     if (!urlParams || !isEqualLayoutIndexes) {
-      replaceHistoryLink(this.props.history, `${URL.ORGSTRUCTURE}?${decodeLink(queryString.stringify(searchParams))}`, true);
+      replaceHistoryLink(this.props.history, `${URL.ORGSTRUCTURE}${search && `?${search}`}`, true);
     } else {
       pushHistoryLink(
         undefined,
         {
           pathname: URL.ORGSTRUCTURE,
-          search: decodeLink(queryString.stringify(searchParams))
+          search
         },
         true
       );
@@ -415,12 +476,33 @@ class Orgstructure extends React.Component {
     );
   }
 
+  /**
+   * Stands in for the dashboard which is still loading, or has not been loaded at all.
+   */
+  renderPlaceholder() {
+    const { isLoading, recordRef, warningMessage } = this.props;
+    const failureText = recordRef && (warningMessage || t(Labels.LOAD_FAILED));
+
+    if (isLoading) {
+      return (
+        <div className="orgstructure-page__grid-empty-widgets">
+          <Loader />
+        </div>
+      );
+    }
+
+    return <div className="orgstructure-page__grid-empty-widgets">{failureText || t(Labels.NO_DATA_TEXT)}</div>;
+  }
+
   renderDashboard(isRenderBackText = false) {
-    const { config = {}, menuType, isMobile, tabId, isLoading, recordRef, identificationId } = this.props;
+    const { config = {}, menuType, isMobile, tabId, isLoading, recordRef, identificationId, warningMessage } = this.props;
     const { activeTab } = this.state;
     const activeLayout = config[activeTab];
-    if (!activeLayout || !this.isDashboardForSelection) {
-      return <div className="orgstructure-page__grid-empty-widgets">{t(Labels.NO_DATA_TEXT)}</div>;
+    // With a warning, the store still holds the dashboard of the person shown before the unavailable one
+    const isUnavailable = !!recordRef && !!warningMessage;
+
+    if (!activeLayout || !this.isDashboardForSelection || isUnavailable) {
+      return this.renderPlaceholder();
     }
 
     const { columns, type } = activeLayout ? activeLayout : get(config, '0') || {};
@@ -452,10 +534,11 @@ class Orgstructure extends React.Component {
   }
 
   render() {
-    const { config = {}, recordRef, isMobile } = this.props;
+    const { config = {}, recordRef, isMobile, warningMessage } = this.props;
     const { activeTab } = this.state;
     const activeLayout = config[activeTab];
-    const hasDashboardContent = !!activeLayout && !!recordRef && this.isDashboardForSelection;
+    // Without the tree, a phone would show the warning alone, with no way back
+    const hasDashboardContent = !!activeLayout && !!recordRef && this.isDashboardForSelection && !warningMessage;
     const isViewOrgstructure = !isMobile || (isMobile && !hasDashboardContent);
 
     return (
@@ -463,7 +546,7 @@ class Orgstructure extends React.Component {
         {isViewOrgstructure && (
           <div className={classNames('orgstructure-page__grid-main', { mobile: isMobile })}>
             <OrgstructProvider orgStructApi={api} controlProps={controlProps}>
-              <Structure tabId={this.props.tabId} toggleToFirstTab={this.toggleToFirstTab} />
+              <Structure tabId={this.props.tabId} />
             </OrgstructProvider>
           </div>
         )}
@@ -478,9 +561,11 @@ const mapStateToProps = (state, ownProps) => {
 
   return {
     isMobile: get(state, 'view.isMobile'),
-    recordRef: get(state, 'orgstructure.id'),
+    recordRef: selectSelectedPerson(state, ownProps.tabId),
+    isActiveTab: !!get(find(get(state, 'pageTabs.tabs'), ['id', ownProps.tabId]), 'isActive'),
     config: get(dashboardState, 'config'),
     isLoading: get(dashboardState, 'isLoading'),
+    warningMessage: get(dashboardState, 'warningMessage', ''),
     dashboardType: get(dashboardState, ['identification', 'type']),
     identificationId: get(dashboardState, ['identification', 'id']),
     originalConfig: get(dashboardState, 'originalConfig', {}),
@@ -492,7 +577,6 @@ const mapDispatchToProps = (dispatch, state) => ({
   setLoading: status => dispatch(setLoading({ status, key: getStateId(state) })),
   getDashboardConfig: ({ recordRef }) => dispatch(getDashboardConfig({ key: state.tabId, recordRef })),
   saveDashboardConfig: payload => dispatch(saveDashboardConfig({ ...payload, key: state.tabId })),
-  getDashboardTitle: payload => dispatch(getDashboardTitle({ ...payload, key: getStateId(state) })),
   onSelectPerson: recordRef => dispatch(setSelectedPerson({ recordRef: recordRef, key: state.tabId }))
 });
 
