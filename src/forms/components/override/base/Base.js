@@ -4,14 +4,20 @@ import { flattenComponents, getInputMask } from 'formiojs/utils/utils';
 import clone from 'lodash/clone';
 import cloneDeep from 'lodash/cloneDeep';
 import get from 'lodash/get';
+import has from 'lodash/has';
 import isBoolean from 'lodash/isBoolean';
 import isEmpty from 'lodash/isEmpty';
 import isEqual from 'lodash/isEqual';
 import isFunction from 'lodash/isFunction';
+import isNil from 'lodash/isNil';
 import isObject from 'lodash/isObject';
+import isPlainObject from 'lodash/isPlainObject';
 import isString from 'lodash/isString';
 import isUndefined from 'lodash/isUndefined';
+import partition from 'lodash/partition';
 import set from 'lodash/set';
+import uniq from 'lodash/uniq';
+import unset from 'lodash/unset';
 import Tooltip from 'tooltip.js';
 
 import { refreshEmptyRequired, syncEmptyRequiredMessage } from '../../../emptyRequired';
@@ -60,6 +66,247 @@ const originalPropertyPlaceholder = Object.getOwnPropertyDescriptor(Base.prototy
 
 const INLINE_EDITING_CLASSNAME = 'inline-editing';
 const DISABLED_SAVE_BUTTON_CLASSNAME = 'inline-editing__save-button_disabled';
+const TABLE_COMPONENT_TYPES = ['datagrid', 'editgrid'];
+
+// A native `title`, not a CSS tooltip: the field in edit mode clips its overflow (view-mode.scss),
+// and `title` alone is not a reliable accessible name for an icon-only button.
+function getIconButtonHint(key) {
+  const hint = t(key);
+
+  return { title: hint, 'aria-label': hint };
+}
+
+/**
+ * The form data to roll back to. `Webform.setValue` merges, so a key that appeared after the
+ * snapshot was taken (a dependent field that had no value) has to be reset explicitly.
+ */
+function buildInlineEditRollbackData(form, snapshot) {
+  const data = cloneDeep(snapshot);
+  const resetAppearedKeys = (components, target, current) =>
+    (components || []).forEach(component => {
+      // A path, not a name: formio keeps the value of the key `a.b` as `{ a: { b } }`
+      const key = component.key;
+
+      if (component.type === 'container') {
+        isObject(get(target, key)) && resetAppearedKeys(component.components, get(target, key), get(current, key, {}));
+        return;
+      }
+
+      if (component.type !== 'button' && has(current, key) && !has(target, key)) {
+        set(target, key, null);
+      }
+
+      Array.isArray(component.components) &&
+        !TABLE_COMPONENT_TYPES.includes(component.type) &&
+        resetAppearedKeys(component.components, target, current);
+    });
+
+  resetAppearedKeys(form.components, data, form.data);
+
+  return data;
+}
+
+/**
+ * Where the data of the form holds the value of a field, or null for a cell of a table.
+ */
+function getInlineEditPath(component) {
+  const path = [component.key];
+
+  for (let parent = component.parent; parent && parent !== component.root; parent = parent.parent) {
+    if (TABLE_COMPONENT_TYPES.includes(parent.type)) {
+      return null;
+    }
+
+    parent.type === 'container' && path.unshift(parent.key);
+  }
+
+  return path.join('.');
+}
+
+function getInlineEditors(form) {
+  return Object.values(flattenComponents(form.components)).filter(component => component._isInlineEditingMode);
+}
+
+// Tells which of the fields being edited was opened later
+let lastInlineEditOrder = 0;
+
+/**
+ * Two fields are edited at once when the second one was opened while the first was being saved. The
+ * snapshot of the second one was then taken together with the draft of the first and with everything
+ * calculated from it: once that draft is cancelled, the second field has to be rolled back to the
+ * state before both. The snapshot of a field opened earlier knows nothing about the cancelled draft.
+ */
+function forgetCancelledDraft(component, editors, rollbackData) {
+  const path = getInlineEditPath(component);
+  const isBlank = value => isNil(value) || value === '' || (Array.isArray(value) && !value.length);
+
+  editors.forEach(editor => {
+    const editorPath = getInlineEditPath(editor);
+
+    if (!path || !editorPath || !editor._cachedData || editor._inlineEditOrder < component._inlineEditOrder) {
+      return;
+    }
+
+    if (isEqual(get(editor._cachedData, path), get(rollbackData, path))) {
+      return;
+    }
+
+    const previousValue = get(editor._cachedData, editorPath);
+    const initialValue = get(rollbackData, editorPath);
+
+    editor._cachedData = cloneDeep(rollbackData);
+
+    if (!isEqual(previousValue, initialValue) && !(isBlank(previousValue) && isBlank(initialValue))) {
+      editor._valueBeforeEdit = cloneDeep(initialValue);
+    }
+  });
+}
+
+/**
+ * The paths of the values that differ. The parts of a container are compared one by one: saving one of
+ * its fields says nothing about the others. An object that is the value of one field is not taken apart.
+ */
+function getChangedPaths(before, after, fieldPaths, parentPath = []) {
+  return uniq([...Object.keys(before || {}), ...Object.keys(after || {})]).flatMap(key => {
+    const [previous, current] = [get(before, [key]), get(after, [key])];
+    const path = [...parentPath, key];
+
+    const isGroup = fieldPaths.some(fieldPath => fieldPath.startsWith(`${path.join('.')}.`));
+
+    if (isGroup && isPlainObject(previous) && isPlainObject(current)) {
+      return getChangedPaths(previous, current, fieldPaths, path);
+    }
+
+    return isEqual(previous, current) ? [] : [path];
+  });
+}
+
+/**
+ * What a save sends to the server and how it differs from the data the fields were opened with.
+ */
+function captureSentData(form, editors) {
+  const data = cloneDeep(form.data);
+  const fieldPaths = Object.values(flattenComponents(form.components)).map(getInlineEditPath).filter(Boolean);
+
+  return editors
+    .filter(editor => editor._cachedData)
+    .map(editor => {
+      const snapshot = cloneDeep(editor._cachedData);
+
+      const ownPath = getInlineEditPath(editor);
+      const paths = getChangedPaths(snapshot, data, fieldPaths);
+
+      // Its own value counts as saved even when it is the initial one: another field may have been
+      // opened while this one had a draft
+      return { editor, data, snapshot, paths: ownPath ? [...paths, ownPath] : paths };
+    });
+}
+
+/**
+ * A field that stays open must not roll back what has just been saved: neither the saved fields, nor
+ * the ones filled in or calculated from them. The drafts of the open fields do not count as saved, and
+ * a value the server has changed during the save (`updateCachedData`) is newer than the sent one.
+ */
+function keepSavedData(form, sent) {
+  const saved = sent.map(({ editor }) => editor);
+  const remaining = getInlineEditors(form).filter(component => component._cachedData && !saved.includes(component));
+  const openPaths = remaining.map(getInlineEditPath).filter(Boolean);
+  const values = sent.flatMap(({ editor, data, snapshot, paths }) =>
+    paths.filter(path => isEqual(get(editor._cachedData, path), get(snapshot, path))).map(path => [path, get(data, path, null)])
+  );
+
+  remaining.forEach(editor => {
+    const previous = editor._cachedData;
+    const next = cloneDeep(previous);
+
+    values.forEach(([path, value]) => set(next, path, cloneDeep(value)));
+    openPaths.forEach(path => {
+      has(previous, path) ? set(next, path, cloneDeep(get(previous, path))) : unset(next, path);
+    });
+
+    editor._cachedData = next;
+  });
+}
+
+/**
+ * Saves the fields being edited, all by one request: a submit sends the data of the whole form, and a
+ * second one started right after the first cancels it.
+ *
+ * Resolves when nothing prevents going on to another field, rejects when a field has to stay open.
+ */
+function saveInlineEditors(form, components) {
+  // A save started from the [v] button is still in flight — submitting again for the same
+  // component would produce a second, real record mutation.
+  // Cause: https://citeck.atlassian.net/browse/COREDEV-427
+  const editors = components.filter(component => component._isInlineEditingMode && !component._isInlineSaving);
+
+  if (!editors.length) {
+    return Promise.resolve();
+  }
+
+  const isDraft = !!editors[0].options.saveDraft;
+  const options = { withoutLoader: true, ...(isDraft && { state: 'draft' }) };
+
+  // Flush any pending widget value before saving
+  editors.forEach(editor => editor.updateValue({ changeByUser: true }));
+
+  // Every field is checked, not only up to the first invalid one: each shows its own error
+  if (!isDraft && editors.filter(editor => !editor.checkValidity(editor.dataValue)).length) {
+    return Promise.reject();
+  }
+
+  // The user may go on typing until the answer arrives: only these values are known to be saved
+  const sent = captureSentData(form, editors);
+  const formGeneration = form ? form._destroyGeneration || 0 : 0;
+  const generations = editors.map(editor => editor._destroyGeneration || 0);
+  const getAliveEditors = () => editors.filter((editor, i) => !isInlineEditTargetDestroyed(editor, form, generations[i], formGeneration));
+
+  return form
+    .submit(isDraft ? false : undefined, options)
+    .then(() => {
+      const saved = getAliveEditors();
+
+      if (!saved.length) {
+        return;
+      }
+
+      keepSavedData(
+        form,
+        sent.filter(({ editor }) => saved.includes(editor))
+      );
+      saved.forEach(editor => {
+        editor.switchToViewOnlyMode();
+        editor.removeClass(editor.element, 'has-error');
+      });
+
+      if (!isDraft) {
+        form.showErrors('', true);
+      }
+    })
+    .catch(e => {
+      const failed = getAliveEditors();
+
+      if (!failed.length) {
+        return;
+      }
+
+      form.showErrors(e, true);
+
+      // Nothing to keep when the value is the same: the failure is about another field, maybe the very
+      // one the user is going to. And an editor that keeps its DOM on redraw (Monaco, Quill) gets no
+      // [v] and [x] buttons: kept open, it could be neither saved nor cancelled
+      const [abandoned, kept] = partition(
+        failed,
+        editor => !editor._inlineEditSaveButton || isEqual(editor.getValue(), editor._valueBeforeEdit)
+      );
+
+      abandoned.forEach(editor => editor.inlineEditRollback());
+
+      // The fields stay open with the typed values, as after a failed save by the [v] button, and
+      // the caller must not go on to another field
+      return kept.length ? Promise.reject() : undefined;
+    });
+}
 
 function isInlineEditTargetDestroyed(component, form, componentGeneration, formGeneration) {
   if (component._isDestroyed || (form && form._isDestroyed)) {
@@ -521,35 +768,44 @@ Base.prototype.createInlineEditButton = function (container) {
     }
   }
 
-  const editButton = this.ce('button', { class: editButtonClassesList.join(' ') }, editButtonIcon);
+  const editButton = this.ce(
+    'button',
+    {
+      class: editButtonClassesList.join(' '),
+      ...getIconButtonHint(isComponentDisabled ? 'ecos.forms.inline-edit.disabled' : 'ecos.forms.inline-edit.edit')
+    },
+    editButtonIcon
+  );
 
   if (!isComponentDisabled) {
     const onEditClick = async () => {
+      const form = this.root;
       const componentGeneration = this._destroyGeneration || 0;
-      const formGeneration = this.root ? this.root._destroyGeneration || 0 : 0;
+      const formGeneration = form ? form._destroyGeneration || 0 : 0;
 
       setPristine.call(this, false);
-      const components = flattenComponents(this.root.components);
 
-      await Promise.all(
-        Object.keys(components).map(key => {
-          const component = components[key];
-
-          return component.silentSaveForm.call(component);
-        })
-      );
-
-      if (isInlineEditTargetDestroyed(this, this.root, componentGeneration, formGeneration)) {
+      try {
+        await saveInlineEditors(form, getInlineEditors(form));
+      } catch (e) {
+        // The fields edited before stay open: a value is invalid or could not be saved
+        e && console.error(e);
         return;
       }
 
-      const currentValue = this.getValue();
-      this._valueBeforeEdit = isObject(currentValue) ? clone(currentValue) : currentValue;
-
-      // Cause: https://citeck.atlassian.net/browse/ECOSUI-1538
-      if (isEmpty(this._cachedData)) {
-        this._cachedData = cloneDeep(this.data);
+      // The second of two quick clicks finds the field already open
+      if (this._isInlineEditingMode || isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
+        return;
       }
+
+      // Has to be known before the redraw: the selection windows read it when they are mounted
+      this._shouldOpenOnEdit = this.isEmptyValue(this.getValue());
+      this._valueBeforeEdit = cloneDeep(this.getValue());
+      // Taken anew on every pencil click and from the root: a snapshot left from an earlier edit
+      // rolled back the fields saved since then (COREDEV-873), and the data of a field inside a
+      // container is only that container's part. Cause: https://citeck.atlassian.net/browse/ECOSUI-1538
+      this._cachedData = cloneDeep(form.data);
+      this._inlineEditOrder = ++lastInlineEditOrder;
 
       this.options.readOnly = false;
       this.options.viewAsHtml = false;
@@ -564,6 +820,15 @@ Base.prototype.createInlineEditButton = function (container) {
       }
 
       this.focus();
+
+      // The fields with a drop-down part (a list, a calendar) define `openInlineEditor`
+      if (isFunction(this.openInlineEditor) && this.takeOpenOnEdit()) {
+        // The click on the pencil has not reached `document` yet, and there it closes an open
+        // calendar or list as a click outside of it
+        window.setTimeout(() => {
+          this._isInlineEditingMode && !this._isInlineSaving && !this._isDestroyed && this.openInlineEditor();
+        }, 0);
+      }
     };
 
     editButton.addEventListener('click', onEditClick);
@@ -623,75 +888,86 @@ Base.prototype.createViewOnlyElement = function () {
 };
 
 /**
- * Update cached data only for components, opened for inline editing
+ * Brings the rollback snapshot of a field that is being edited up to date with values that came
+ * from the server meanwhile. Only the keys updated on the server may be passed: anything else in
+ * the form data may be an unsaved result of the current edit.
  *
- * @param data
+ * @param {Object} data
  */
 Base.prototype.updateCachedData = function (data = {}) {
-  if (!isEmpty(this._cachedData)) {
-    this._cachedData = cloneDeep(data);
+  if (this._cachedData) {
+    this._cachedData = { ...this._cachedData, ...cloneDeep(data) };
   }
 };
 
 // Cause: https://citeck.atlassian.net/browse/ECOSUI-2231
 Base.prototype.silentSaveForm = function () {
-  // A save started from the [v] button is still in flight — submitting again for the same
-  // component would produce a second, real record mutation.
-  // Cause: https://citeck.atlassian.net/browse/COREDEV-427
-  if (!this._isInlineEditingMode || this._isInlineSaving) {
-    return Promise.resolve();
-  }
+  return saveInlineEditors(this.root, [this]);
+};
 
-  const form = get(this, 'root');
-  const options = { withoutLoader: true };
-  let before;
+/**
+ * The pencil of an empty field opens its selection window, list or calendar at once. The request is
+ * good for one opening only: a later redraw of the same field must not open it again.
+ *
+ * @returns {boolean}
+ */
+Base.prototype.takeOpenOnEdit = function () {
+  // The journal field asks after a request: the card may have been closed meanwhile
+  const isDestroyed = isInlineEditTargetDestroyed(this, this.root);
+  const shouldOpen = !isDestroyed && !!this._isInlineEditingMode && !!this._shouldOpenOnEdit;
 
-  // Flush any pending widget value before saving
-  this.updateValue({ changeByUser: true });
+  this._shouldOpenOnEdit = false;
 
-  if (this.options.saveDraft) {
-    before = false;
-    options.state = 'draft';
-  } else {
-    if (!this.checkValidity(this.dataValue)) {
-      return Promise.reject();
-    }
-  }
+  return shouldOpen;
+};
 
-  const componentGeneration = this._destroyGeneration || 0;
-  const formGeneration = form ? form._destroyGeneration || 0 : 0;
+/**
+ * Leaves the edit mode without saving; both the [x] button and "Cancel" of a selection window
+ * opened together with the field end up here.
+ */
+Base.prototype.cancelInlineEdit = function () {
+  // Cause: https://citeck.atlassian.net/browse/ECOSUI-1538
+  if (this._cachedData) {
+    const otherEditors = getInlineEditors(this.root).filter(component => component !== this);
 
-  return form
-    .submit(before, options)
-    .then(() => {
-      if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
-        return;
-      }
+    // A calendar reports a change with a delay: without this the rollback would drop it
+    otherEditors.forEach(editor => editor.updateValue({ changeByUser: true }));
 
-      this.switchToViewOnlyMode();
+    const rollbackData = buildInlineEditRollbackData(this.root, this._cachedData);
 
-      if (!this.options.saveDraft) {
-        form.showErrors('', true);
-      }
+    forgetCancelledDraft(this, otherEditors, rollbackData);
 
-      this.removeClass(this.element, 'has-error');
-
+    if (this.isLexicalEditor) {
+      this.editor = null;
+      this._lexicalRoot = null;
+      this._lexicalInited = false;
+    } else {
       const components = flattenComponents(this.root.components);
+
+      // The drafts of the other fields stay
+      otherEditors.forEach(editor => {
+        const path = getInlineEditPath(editor);
+
+        path && set(rollbackData, path, cloneDeep(get(this.root.data, path, null)));
+      });
+      this.root.setValue({ data: rollbackData });
+      this.root.onChange();
 
       Object.keys(components).forEach(key => {
         const component = components[key];
 
-        component.updateCachedData(this.data);
+        // Another field still being edited keeps its value: its save is either on its way (the form
+        // data is read only when the request is sent, a rollback would silently save the old value)
+        // or has failed and waits for the user
+        if (component !== this && !component._isInlineEditingMode) {
+          component.inlineEditRollback();
+        }
       });
-    })
-    .catch(e => {
-      if (isInlineEditTargetDestroyed(this, form, componentGeneration, formGeneration)) {
-        return;
-      }
+    }
+  }
 
-      form.showErrors(e, true);
-      this.inlineEditRollback();
-    });
+  this.inlineEditRollback();
+  this.setCustomValidity('');
 };
 
 Base.prototype.createInlineEditSaveAndCancelButtons = function () {
@@ -709,7 +985,8 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
     const saveButton = this.ce(
       'button',
       {
-        class: 'ecos-btn inline-editing__button inline-editing__save-button'
+        class: 'ecos-btn inline-editing__button inline-editing__save-button',
+        ...getIconButtonHint('ecos.forms.inline-edit.save')
       },
       this.ce('span', { class: 'icon icon-small-check' })
     );
@@ -719,7 +996,8 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
     const cancelButton = this.ce(
       'button',
       {
-        class: 'ecos-btn inline-editing__button inline-editing__cancel-button'
+        class: 'ecos-btn inline-editing__button inline-editing__cancel-button',
+        ...getIconButtonHint('ecos.forms.inline-edit.cancel')
       },
       this.ce('span', { class: 'icon icon-small-close' })
     );
@@ -802,6 +1080,7 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
       this._isInlineSaving = true;
       showSavingIndicator();
 
+      const sent = captureSentData(form, [this]);
       const componentGeneration = this._destroyGeneration || 0;
       const formGeneration = form ? form._destroyGeneration || 0 : 0;
 
@@ -812,6 +1091,7 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
             return;
           }
 
+          keepSavedData(form, sent);
           this.switchToViewOnlyMode();
 
           if (!this.options.saveDraft) {
@@ -860,33 +1140,7 @@ Base.prototype.createInlineEditSaveAndCancelButtons = function () {
         });
     };
 
-    const onCancelButtonClick = () => {
-      // Cause: https://citeck.atlassian.net/browse/ECOSUI-1538
-      if (!isEmpty(this._cachedData)) {
-        if (this.isLexicalEditor) {
-          this.editor = null;
-          this._lexicalRoot = null;
-          this._lexicalInited = false;
-        } else {
-          this.root.setValue({ data: this._cachedData });
-          this.root.onChange();
-          this._cachedData = {};
-
-          const components = flattenComponents(this.root.components);
-
-          for (const key in components) {
-            if (components.hasOwnProperty(key)) {
-              const component = components[key];
-
-              component.inlineEditRollback.call(component);
-            }
-          }
-        }
-      }
-
-      this.inlineEditRollback();
-      this.setCustomValidity('');
-    };
+    const onCancelButtonClick = () => this.cancelInlineEdit();
 
     const removeEventListeners = () => {
       saveButton.removeEventListener('click', onSaveButtonClick);
@@ -1488,6 +1742,8 @@ Base.prototype.switchToViewOnlyMode = function () {
   this.redraw();
 
   delete this._valueBeforeEdit;
+  delete this._cachedData;
+  this._shouldOpenOnEdit = false;
 };
 
 export default Base;

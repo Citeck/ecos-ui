@@ -55,6 +55,11 @@ export default class SelectComponent extends FormIOSelectComponent {
     this.choices.hideDropdown();
   }
 
+  // The html5 widget has no Choices: it stays focused
+  openInlineEditor() {
+    this.choices && this.choices.showDropdown();
+  }
+
   /**
    * The label as markup: the choices.js templates, the html5 `<option>`s and the view-mode value
    * (`setupValueElement`) all render it as HTML. A data label is escaped here, once, so it shows as

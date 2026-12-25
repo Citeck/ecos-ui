@@ -124,4 +124,20 @@ describe('Choices dropdown position', () => {
     expect(choices.dropdown.element.style.top).toBe('');
     expect(choices.dropdown.element.style.position).toBe('');
   });
+
+  it.each([
+    ['closed', choices => choices.hideDropdown()],
+    ['destroyed', choices => choices.destroy()]
+  ])('does not follow the field when %s before the first frame', async (_, close) => {
+    const choices = makeChoices();
+    const addEventListener = jest.spyOn(window, 'addEventListener');
+
+    choices.showDropdown();
+    close(choices);
+    await nextFrame();
+
+    expect(addEventListener.mock.calls.filter(([type]) => ['scroll', 'resize'].includes(type))).toEqual([]);
+    expect(choices.syncDropdownPosition).toBeFalsy();
+    addEventListener.mockRestore();
+  });
 });
