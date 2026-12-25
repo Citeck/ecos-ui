@@ -3,7 +3,7 @@ import Records from '@citeck/records-core';
 import RecordImpl from '@citeck/records-core/Record';
 import classNames from 'classnames';
 import get from 'lodash/get';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Scrollbars } from 'react-custom-scrollbars';
 import { connect } from 'react-redux';
 
@@ -12,6 +12,7 @@ import TreeNode, { type TreeNode as TreeNodeType } from './TreeNode';
 import { createCategoryFormId, Labels, TREE_REFRESH_EVENT, tooltipIdCreate, tooltipIdSettings } from './constants';
 import { TreeDragContext, type TreeDragContextValue } from './dragContext';
 import EmptyIcon from './icons/EmptyIcon';
+import { getPageJournalId } from './pageJournal';
 
 import { fetchBreadcrumbs, reloadGrid } from '@/actions/journals';
 import FormManager from '@/components/forms/EcosForm/FormManager';
@@ -43,7 +44,13 @@ interface HierarchicalTreeWidget extends BaseWidgetProps {
   config?: BaseWidgetProps['config'] & { label: HierarchicalTreeWidget['label'] };
 }
 
-const HierarchicalTreeWidget = ({
+interface TreeWidgetProps extends HierarchicalTreeWidget {
+  /** Empty while the journal of the page is not known yet. */
+  journalId: string;
+  isJournalMode: boolean;
+}
+
+const TreeWidget = ({
   record: initialRecordRef,
   isSameHeight,
   reloadGrid,
@@ -53,15 +60,18 @@ const HierarchicalTreeWidget = ({
   onSave,
   fetchBreadcrumbs,
   isDraggingRow,
+  journalId,
+  isJournalMode,
   config
-}: HierarchicalTreeWidget) => {
-  const journalId = String(get(getSearchParams(), JUP.JOURNAL_ID, ''));
-  const isJournalMode = !!journalId;
+}: TreeWidgetProps) => {
   const sourceId = isJournalMode ? SourcesId.CATEGORY : SourcesId.WIKI;
   const rootRecord = isJournalMode ? 'null' : `${SourcesId.WIKI}@${getWorkspaceId()}$ROOT`;
-  const rootParentRef = isJournalMode ? `${SourcesId.JOURNAL}@${journalId}` : rootRecord;
+  // The address may hold a full reference as well as a local id
+  const journalRef = journalId.includes('@') ? journalId : `${SourcesId.JOURNAL}@${journalId}`;
+  const rootParentRef = isJournalMode ? journalRef : rootRecord;
 
   const [canEdit, setCanEdit] = useState<boolean>(false);
+  const [canConfigure, setCanConfigure] = useState<boolean>(false);
   const [isOpenSettings, setIsOpenSettings] = useState<boolean>(false);
   const [recordRef, setRecordRef] = useState<string | null>(
     isJournalMode ? String(get(getSearchParams(), JUP.RECORD_REF, '')) : initialRecordRef
@@ -72,30 +82,43 @@ const HierarchicalTreeWidget = ({
   const [isHeaderDropActive, setIsHeaderDropActive] = useState<boolean>(false);
 
   useEffect(() => {
+    if (isJournalMode && !journalId) {
+      return;
+    }
+
     fetchRecords().then(({ records = [] }) => {
       setRecords(records);
     });
 
-    Records.get(`${SourcesId.PERSON}@${getCurrentUserName()}`)
-      .load('isAdmin?bool')
-      .then((value: boolean) => {
-        if (!value) {
-          Records.get(`${sourceId}@${getWorkspaceId()}$ROOT`)
-            .load('permissions._has.Write?bool')
-            .then((value: boolean) => setCanEdit(value));
-        } else {
-          setCanEdit(value);
-        }
-      });
+    const isAdminPromise: Promise<boolean> = Records.get(`${SourcesId.PERSON}@${getCurrentUserName()}`).load('isAdmin?bool');
+    // Past the Records cache: the permission may have been granted or revoked since the panel was last opened.
+    const loadCanWrite = (ref: string): Promise<boolean> => Records.get(ref).load('permissions._has.Write?bool', true);
 
-    document.addEventListener(Events.CHANGE_URL_LINK_EVENT, () => {
+    if (isJournalMode) {
+      // Creating a category also saves its parent, the journal. An auto-generated journal (`type$...`)
+      // refuses that even for an admin, so the journal itself is asked (COREDEV-880). The widget
+      // settings are not stored in the journal and stay available to an admin.
+      loadCanWrite(rootParentRef).then(value => setCanEdit(!!value));
+      isAdminPromise.then(value => setCanConfigure(!!value));
+    } else {
+      isAdminPromise
+        .then(isAdmin => isAdmin || loadCanWrite(rootRecord))
+        .then(value => {
+          setCanEdit(!!value);
+          setCanConfigure(!!value);
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onChangeUrl = () => {
       const newRecordRef = getRecordRef();
       newRecordRef && setRecordRef(newRecordRef);
-    });
-
-    return () => {
-      document.removeEventListener(Events.CHANGE_URL_LINK_EVENT, () => {});
     };
+
+    document.addEventListener(Events.CHANGE_URL_LINK_EVENT, onChangeUrl);
+
+    return () => document.removeEventListener(Events.CHANGE_URL_LINK_EVENT, onChangeUrl);
   }, []);
 
   const fetchRecords = (parent?: string): Promise<{ records: TreeNodeType[] }> => {
@@ -110,7 +133,7 @@ const HierarchicalTreeWidget = ({
       query: {
         t: 'eq',
         a: '_parent',
-        v: parent || `${SourcesId.JOURNAL}@${journalId}`
+        v: parent || rootParentRef
       }
     };
 
@@ -265,7 +288,7 @@ const HierarchicalTreeWidget = ({
       record: `${sourceId}@`,
       title: t(isJournalMode ? Labels.MODAL_TITLE_JOURNAL_CREATE : Labels.MODAL_TITLE_DASHBOARD_CREATE),
       attributes: {
-        _parent: isJournalMode ? `${SourcesId.JOURNAL}@${journalId}` : parent || rootRecord,
+        _parent: isJournalMode ? rootParentRef : parent || rootRecord,
         _parentAtt: 'children'
       },
       onSubmit: (record: RecordImpl) => {
@@ -318,6 +341,7 @@ const HierarchicalTreeWidget = ({
                   node={record}
                   onFetchChildren={fetchRecords}
                   canEdit={canEdit}
+                  isJournalMode={isJournalMode}
                   records={records}
                   setRecords={setRecords}
                   initialRecordRef={initialRecordRef}
@@ -361,7 +385,7 @@ const HierarchicalTreeWidget = ({
 
   const renderActions = () => (
     <div className="ecos-hierarchical-tree-widget__structure-actions">
-      {!isOpenSettings && (
+      {canEdit && !isOpenSettings && (
         <Tooltip
           uncontrolled
           text={t(isJournalMode ? Labels.ADD_CATEGORY : Labels.ADD_GROUP)}
@@ -373,15 +397,17 @@ const HierarchicalTreeWidget = ({
           </div>
         </Tooltip>
       )}
-      <Tooltip uncontrolled text={t(Labels.SETTINGS)} target={tooltipIdSettings} off={isMobileDevice()}>
-        <div
-          id={tooltipIdSettings}
-          className={classNames('ecos-hierarchical-tree-widget__structure-actions_btn', { active: isOpenSettings })}
-          onClick={() => setIsOpenSettings(!isOpenSettings)}
-        >
-          <Icon className="icon-settings" />
-        </div>
-      </Tooltip>
+      {canConfigure && (
+        <Tooltip uncontrolled text={t(Labels.SETTINGS)} target={tooltipIdSettings} off={isMobileDevice()}>
+          <div
+            id={tooltipIdSettings}
+            className={classNames('ecos-hierarchical-tree-widget__structure-actions_btn', { active: isOpenSettings })}
+            onClick={() => setIsOpenSettings(!isOpenSettings)}
+          >
+            <Icon className="icon-settings" />
+          </div>
+        </Tooltip>
+      )}
     </div>
   );
 
@@ -411,7 +437,7 @@ const HierarchicalTreeWidget = ({
             {isOpenSettings ? t(Labels.SETTINGS) : t(getMLValue(label || config?.label)) || t(Labels.TITLE_JOURNAL)}
           </h4>
         </div>
-        {canEdit && renderActions()}
+        {(canEdit || canConfigure) && renderActions()}
       </div>
       {isSameHeight ? (
         <Scrollbars
@@ -429,8 +455,27 @@ const HierarchicalTreeWidget = ({
   );
 };
 
-const mapStateToProps = (_: RootState, props: BaseWidgetProps) => ({
-  stateId: props.stateId || getStateId(props)
+type HierarchicalTreeDashletProps = Omit<HierarchicalTreeWidget, 'journalId'> & {
+  /** See `getPageJournalId`. */
+  pageJournalId?: string;
+};
+
+const HierarchicalTreeDashlet = ({ pageJournalId, ...props }: HierarchicalTreeDashletProps) => {
+  const [addressJournalId] = useState<string>(() => String(get(getSearchParams(), JUP.JOURNAL_ID, '')));
+  // A hidden page may stop recognizing its journal in the address bar, but it is still the same journal.
+  const lastPageJournalId = useRef<string>('');
+  lastPageJournalId.current = pageJournalId || lastPageJournalId.current;
+
+  const isJournalPage = pageJournalId !== undefined;
+  const journalId = isJournalPage ? lastPageJournalId.current : addressJournalId;
+
+  // The key starts the tree over for another journal: a late answer of the previous one finds nobody to fill.
+  return <TreeWidget key={journalId} {...props} journalId={journalId} isJournalMode={isJournalPage || !!journalId} />;
+};
+
+const mapStateToProps = (state: RootState, props: BaseWidgetProps) => ({
+  stateId: props.stateId || getStateId(props),
+  pageJournalId: getPageJournalId(state, props.stateId)
 });
 
 const mapDispatchToProps = (
@@ -446,4 +491,4 @@ const mapDispatchToProps = (
   };
 };
 
-export default connect(mapStateToProps, mapDispatchToProps)(HierarchicalTreeWidget);
+export default connect(mapStateToProps, mapDispatchToProps)(HierarchicalTreeDashlet);

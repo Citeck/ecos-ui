@@ -321,6 +321,9 @@
 
     display: inline-flex;
     align-self: center;
+    // The placeholder of a node without children has no content to hold its width: a long label
+    // would squeeze it and slide out of the column of its siblings (COREDEV-880).
+    flex-shrink: 0;
 
     & > svg > path {
       stroke: $text-color-gray;
