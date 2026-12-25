@@ -1,5 +1,13 @@
 @import '@/styles/constants';
 
+// Height of the journal toolbar row (.ecos-journal__settings-bar_new); the table starts right under it,
+// unless a category is selected and the breadcrumbs stand between them.
+$journal-toolbar-height: 44px;
+// Space the grid leaves between itself and the bottom of the page.
+$journal-bottom-gap: 10px;
+// Puts the header line of the first widget on the top line of the table (COREDEV-880).
+$preview-well-gap: $journal-toolbar-height - $dashlet-header-height;
+
 .ecos-journals-content {
   &__breadcrumbs {
     padding: 18px 6px 12px 18px;
@@ -32,9 +40,15 @@
   }
 
   &__preview-well {
-    padding: 12px 18px;
+    padding: $preview-well-gap $preview-well-gap $journal-bottom-gap;
     min-height: 468px;
     background-color: var(--main-bg-color);
+
+    // The status widget has no header, its whole card is one row (more, if the status wraps). A widget header line lies below
+    // the top border of the card plus the header; 1px under the row puts the bottom border there.
+    .dashlet__body.ecos-doc-status-dashlet__body {
+      padding-block: 0 1px;
+    }
   }
 
   &__grid-well {

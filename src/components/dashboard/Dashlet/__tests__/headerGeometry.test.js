@@ -5,6 +5,11 @@ import { ROOT, cascade, compileScss, element } from '@/testUtils/cssCascade';
 const DASHLET_SCSS = path.join(ROOT, 'src/components/dashboard/Dashlet/Dashlet.scss');
 const TREE_SCSS = path.join(ROOT, 'src/plugins/ecos-ui-hierarchical-tree-widget-plugin/Widget/style.scss');
 const DOCLIB_PANEL_SCSS = path.join(ROOT, 'src/components/journals/Journals/DocLib/FolderTreePanel/FolderTreePanel.scss');
+const JOURNAL_CONTENT_SCSS = path.join(ROOT, 'src/components/journals/Journals/JournalsContent/JournalsContent.scss');
+const HIERARCHY_VIEW_SCSS = path.join(ROOT, 'src/components/journals/Journals/Views/HierarchyView.scss');
+const SETTINGS_BAR_SCSS = path.join(ROOT, 'src/components/journals/Journals/JournalsSettingsBar/JournalsSettingsBar.scss');
+const BTN_SCSS = path.join(ROOT, 'src/components/common/btns/Btn/Btn.scss');
+const DOC_STATUS_SCSS = path.join(ROOT, 'src/components/dashboard/widgets/DocStatus/style.scss');
 const DOCLIB_FILES_SCSS = path.join(ROOT, 'src/components/journals/Journals/DocLib/Files/FilesArea.scss');
 
 /** `<div.dashlet> <div.dashlet__header-wrapper> <div.dashlet__header> <span.dashlet__caption>` */
@@ -221,6 +226,71 @@ describe('widget header geometry is shared between the dashlet header and the tr
       const lineHeight = cascade(title, [panelCss], 'line-height');
 
       expect(lineHeight === null || lineHeight === 'inherit').toBe(true);
+    });
+  });
+
+  /**
+   * The first widget of the journal side panel stands next to the journal toolbar: the line under
+   * its header has to continue the line under the toolbar, where the table starts (COREDEV-880).
+   */
+  describe('the journal side panel', () => {
+    const well = () => element('ecos-well_full ecos-journals-content__preview-well');
+    const px = value => parseFloat(value);
+    const tabHeight = () => px(cascade(element('ecos-btn ecos-journal__view-tabs-btn', {}, 'button'), [compileScss(BTN_SCSS)], 'height'));
+    let contentCss;
+
+    beforeAll(() => {
+      contentCss = compileScss(JOURNAL_CONTENT_SCSS);
+    });
+
+    it('puts the header line of the first widget on the bottom line of the toolbar', () => {
+      const css = compileScss(SETTINGS_BAR_SCSS);
+      const toolbar = element('ecos-journal__settings-bar ecos-journal__settings-bar_new');
+      const headerHeight = px(cascade(dashletHeader().wrapper, [dashletCss], 'height'));
+
+      // The toolbar has no height of its own: its tallest items, the view tabs, are plain 40px buttons
+      const toolbarHeight = px(paddingSide(toolbar, [css], 'top')) + tabHeight() + px(paddingSide(toolbar, [css], 'bottom'));
+
+      expect(px(paddingSide(well(), [contentCss], 'top')) + headerHeight).toBe(toolbarHeight);
+    });
+
+    it('does the same next to the bar of the hierarchy view', () => {
+      const css = compileScss(HIERARCHY_VIEW_SCSS);
+      const bar = element('ecos-hierarchy-view__bar');
+      const line = 1;
+      const contentHeight = px(paddingSide(bar, [css], 'top')) + tabHeight() + px(paddingSide(bar, [css], 'bottom')) + line;
+      const barHeight = Math.max(px(cascade(bar, [css], 'min-height')), contentHeight);
+      const headerHeight = px(cascade(dashletHeader().wrapper, [dashletCss], 'height'));
+
+      expect(px(paddingSide(well(), [contentCss], 'top')) + headerHeight).toBe(barHeight - line);
+    });
+
+    it('keeps the same gap above the widgets and on both sides of them', () => {
+      const top = paddingSide(well(), [contentCss], 'top');
+
+      expect(paddingSide(well(), [contentCss], 'left')).toBe(top);
+      expect(paddingSide(well(), [contentCss], 'right')).toBe(top);
+    });
+
+    it('ends the headerless status card on the header line of the other widgets, in the panel only', () => {
+      const statusCss = compileScss(DOC_STATUS_SCSS);
+      const sheets = [dashletCss, statusCss, contentCss];
+      const body = () => element('dashlet__body ecos-doc-status-dashlet__body dashlet__body_no-bottom-indent');
+      const panel = well();
+      const inPanel = body();
+      const row = element('ecos-doc-status__content');
+
+      panel.appendChild(inPanel);
+
+      const border = 1;
+      const [above, below] = cascade(inPanel, sheets, 'padding-block').split(' ').map(px);
+      const rowHeight = px(cascade(row, sheets, 'min-height'));
+      const headerHeight = px(cascade(dashletHeader().wrapper, [dashletCss], 'height'));
+
+      // The header counts its bottom border inside its height; both cards add a top border of their own.
+      expect(above + rowHeight + below + border).toBe(headerHeight);
+      expect(cascade(body(), sheets, 'padding-block')).toBeNull();
+      expect(cascade(body(), sheets, 'padding')).toBe('7px 0');
     });
   });
 });
