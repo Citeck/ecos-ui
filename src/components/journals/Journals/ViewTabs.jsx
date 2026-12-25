@@ -104,16 +104,19 @@ class ViewTabs extends React.Component {
     const isTableMode = isTable(viewMode);
     const isDocLibMode = isDocLib(viewMode);
     const isKanbanMode = isKanban(viewMode);
+    // The page then shows only a message asking to choose another view, so there must be one to choose
+    const isKanbanUnavailable = isKanbanMode && !isKanbanEnabled;
     const isHierarchyMode = isHierarchy(viewMode);
     const isPreviewListMode = isPreviewList(viewMode);
     const target = str => `${this.targetId}-${str}`;
 
     return (
       <div className="ecos-journal__view-tabs">
-        {(!isMobile || isDocLibEnabled || isPreviewListEnabled) && (
+        {(!isMobile || isDocLibEnabled || isPreviewListEnabled || isKanbanUnavailable) && (
           <Tooltip off={isMobile} target={target(JVM.TABLE)} text={t(Labels.Views.JOURNAL)} uncontrolled modifiers={tooltipModifiers}>
             <IcoBtn
               id={target(JVM.TABLE)}
+              aria-label={t(Labels.Views.JOURNAL)}
               className={classNames(common, {
                 [available]: isTableMode,
                 [disable]: !isTableMode
