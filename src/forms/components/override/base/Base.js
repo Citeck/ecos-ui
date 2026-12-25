@@ -947,18 +947,43 @@ function clearSkippedValidityState(instance) {
   }
 }
 
+function isPopulatedNumber(value) {
+  return typeof value === 'number' && !Number.isNaN(value);
+}
+
+function isNumericComponent(component) {
+  const type = get(component, 'type');
+  return type === 'number' || type === 'currency';
+}
+
+function isEmptyForOptionalValidity(value, component) {
+  if (isPopulatedNumber(value)) {
+    return false;
+  }
+
+  if (Array.isArray(value) && isNumericComponent(component)) {
+    return value.every(item => item === null || item === undefined || item === '' || Number.isNaN(item));
+  }
+
+  return isEmpty(value);
+}
+
 Base.prototype.checkValidity = function (data, dirty, rowData) {
   if (this.component.unreadable) {
     clearSkippedValidityState(this);
     return true;
   }
 
-  if (!this.component.validate.required && !isBoolean(this.dataValue) && isEmpty(this.dataValue)) {
-    clearSkippedValidityState(this);
-    return true;
-  }
+  const isRequired = Boolean(get(this.component, 'validate.required'));
 
-  if (this.component.optionalWhenDisabled && this.component.validate.required && isEmpty(this.dataValue) && this.component.disabled) {
+  if (!isRequired) {
+    const dataValue = this.dataValue;
+
+    if (!isBoolean(dataValue) && isEmptyForOptionalValidity(dataValue, this.component)) {
+      clearSkippedValidityState(this);
+      return true;
+    }
+  } else if (this.component.optionalWhenDisabled && this.component.disabled && isEmptyForOptionalValidity(this.dataValue, this.component)) {
     clearSkippedValidityState(this);
     return true;
   }
