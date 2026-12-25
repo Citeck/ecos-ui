@@ -58,6 +58,12 @@ export default class DateTimeComponent extends FormIODateTimeComponent {
     });
   }
 
+  openInlineEditor() {
+    const calendar = get(this.inputs, '[0].widget.calendar');
+
+    calendar && !calendar.isOpen && calendar.open();
+  }
+
   setValue(value, flags) {
     if (this.isDateOnly) {
       return super.setValue(this.getDateOnlyValue(value), flags);

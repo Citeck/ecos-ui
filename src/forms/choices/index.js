@@ -236,6 +236,12 @@ Choices.prototype.bindDropdownPositionSync = function () {
 };
 
 Choices.prototype.unbindDropdownPositionSync = function () {
+  // Closed before the next frame, the list would be bound with nothing left to unbind it
+  if (this.showDropdownFrame) {
+    cancelAnimationFrame(this.showDropdownFrame);
+    this.showDropdownFrame = null;
+  }
+
   if (!this.syncDropdownPosition) {
     return;
   }
@@ -287,7 +293,8 @@ Choices.prototype.showDropdown = function (preventInputFocus) {
 
   this.dropdown.show();
 
-  requestAnimationFrame(() => {
+  this.showDropdownFrame = requestAnimationFrame(() => {
+    this.showDropdownFrame = null;
     this.recalcDropdownPosition(preventInputFocus);
     this.bindDropdownPositionSync();
 

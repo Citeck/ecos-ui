@@ -11,6 +11,7 @@ import isEmpty from 'lodash/isEmpty';
 import isEqual from 'lodash/isEqual';
 import isFunction from 'lodash/isFunction';
 import isString from 'lodash/isString';
+import pick from 'lodash/pick';
 import PropTypes from 'prop-types';
 import React from 'react';
 
@@ -921,6 +922,10 @@ class EcosForm extends React.Component {
 
     this._lastLoadedData = nextLoadedData;
     this._form.setValue({ data: patchData });
+    // The cancel of a field being edited must not bring the values just replaced back (COREDEV-873)
+    this._form.getAllComponents().forEach(component => {
+      isFunction(component.updateCachedData) && component.updateCachedData(pick(patchData, patchableKeys));
+    });
     // Only what the form does not already show: the re-read that follows an inline save brings
     // back the very value the user has just saved, and repainting the field over an identical
     // value is a visible teardown of the fresh render for nothing.

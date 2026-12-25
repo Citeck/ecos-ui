@@ -183,7 +183,7 @@ export default class NumberComponent extends FormIONumberComponent {
     if (!Array.isArray(value)) {
       let stringValue = value;
 
-      if (this.isBigNumber()) {
+      if (this.isBigNumber() && !_.isNil(value)) {
         stringValue = typeof value === 'string' ? value : new BigNumber(value).toFixed();
       } else if (this.hasDegree(value)) {
         stringValue = this.getFormattedByBigNumber(value);
@@ -230,6 +230,11 @@ export default class NumberComponent extends FormIONumberComponent {
         return item;
       });
 
+      return value;
+    }
+
+    // An empty value: the cancel of an inline edit resets a field that has had none
+    if (value === null) {
       return value;
     }
 

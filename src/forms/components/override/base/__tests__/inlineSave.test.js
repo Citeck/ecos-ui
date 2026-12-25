@@ -1,6 +1,9 @@
 import '../../../../test/mocks';
 import Base from '../Base';
 
+import en from '@/i18n/en.json';
+import ru from '@/i18n/ru.json';
+
 describe('Base inline save', () => {
   /**
    * Creates a minimal mock of a formio component with the inline editing
@@ -19,7 +22,7 @@ describe('Base inline save', () => {
         changing: false,
         submit: submitMock,
         showErrors: jest.fn(),
-        components: {},
+        components: [],
         onChange: jest.fn()
       },
       element: document.createElement('div'),
@@ -28,6 +31,8 @@ describe('Base inline save', () => {
       switchToViewOnlyMode: jest.fn(),
       inlineEditRollback: jest.fn(),
       removeClass: jest.fn(),
+      setCustomValidity: jest.fn(),
+      cancelInlineEdit: Base.prototype.cancelInlineEdit,
       ...overrides
     };
 
@@ -53,7 +58,7 @@ describe('Base inline save', () => {
         changing: false,
         submit: submitMock,
         showErrors: jest.fn(),
-        components: {},
+        components: [],
         onChange: jest.fn()
       },
       element: document.createElement('div'),
@@ -62,11 +67,14 @@ describe('Base inline save', () => {
       switchToViewOnlyMode: jest.fn(),
       inlineEditRollback: jest.fn(),
       removeClass: jest.fn(),
+      setCustomValidity: jest.fn(),
+      cancelInlineEdit: Base.prototype.cancelInlineEdit,
       ce: (tag, attrs, ...children) => {
         const el = document.createElement(tag);
         if (attrs && attrs.class) {
           attrs.class.split(' ').forEach(cls => cls && el.classList.add(cls));
         }
+        Object.entries(attrs || {}).forEach(([name, value]) => name !== 'class' && el.setAttribute(name, value));
         children.forEach(child => {
           if (child instanceof HTMLElement) {
             el.appendChild(child);
@@ -96,6 +104,8 @@ describe('Base inline save', () => {
       expect(updateValueMock).toHaveBeenCalledWith({ changeByUser: true });
       expect(submitMock).toHaveBeenCalled();
       expect(callOrder).toEqual(['updateValue', 'submit']);
+      expect(component.switchToViewOnlyMode).toHaveBeenCalledTimes(1);
+      expect(component.inlineEditRollback).not.toHaveBeenCalled();
     });
 
     it('should resolve immediately when not in inline edit mode', async () => {
@@ -117,6 +127,8 @@ describe('Base inline save', () => {
       await Base.prototype.silentSaveForm.call(component);
 
       expect(submitMock).toHaveBeenCalledWith(false, { withoutLoader: true, state: 'draft' });
+      expect(component.switchToViewOnlyMode).toHaveBeenCalledTimes(1);
+      expect(component.inlineEditRollback).not.toHaveBeenCalled();
     });
 
     it('should reject when validation fails and not draft', async () => {
@@ -137,7 +149,7 @@ describe('Base inline save', () => {
           changing: false,
           submit: jest.fn(() => Promise.resolve()),
           showErrors: jest.fn(),
-          components: {},
+          components: [],
           onChange: jest.fn(),
           ecos: { form: { onReload: onReloadMock } }
         }
@@ -172,6 +184,41 @@ describe('Base inline save', () => {
       expect(updateValueMock).toHaveBeenCalledWith({ changeByUser: true });
       expect(submitMock).toHaveBeenCalled();
       expect(callOrder).toEqual(['updateValue', 'submit']);
+    });
+
+    describe('button hints', () => {
+      const HINT_KEYS = ['edit', 'disabled', 'save', 'cancel'].map(name => `ecos.forms.inline-edit.${name}`);
+
+      const expectHint = (button, key) => {
+        expect(button.getAttribute('title')).toBe(key);
+        expect(button.getAttribute('aria-label')).toBe(key);
+      };
+
+      it('names the save and cancel buttons', () => {
+        const { component } = createComponentWithCe();
+
+        Base.prototype.createInlineEditSaveAndCancelButtons.call(component);
+
+        expectHint(component.element.querySelector('.inline-editing__save-button'), 'ecos.forms.inline-edit.save');
+        expectHint(component.element.querySelector('.inline-editing__cancel-button'), 'ecos.forms.inline-edit.cancel');
+      });
+
+      it.each([
+        [false, 'ecos.forms.inline-edit.edit'],
+        [true, 'ecos.forms.inline-edit.disabled']
+      ])('names the pencil when the component disabled flag is %s', (disabled, key) => {
+        const { component } = createComponentWithCe({ component: {}, disabled, options: { canWrite: true } });
+
+        Base.prototype.createInlineEditButton.call(component, component.element);
+
+        expectHint(component.element.querySelector('.ecos-form__inline-edit-button'), key);
+      });
+
+      it.each(HINT_KEYS)('%s is translated in both locales', key => {
+        expect(ru[key]).toBeTruthy();
+        expect(en[key]).toBeTruthy();
+        expect(ru[key]).not.toBe(en[key]);
+      });
     });
 
     describe('duplicate buttons cleanup', () => {
@@ -254,7 +301,7 @@ describe('Base inline save', () => {
           changing: false,
           submit: jest.fn(() => Promise.resolve()),
           showErrors: jest.fn(),
-          components: {},
+          components: [],
           onChange: jest.fn(),
           ecos: { form: ecosForm }
         }
@@ -337,7 +384,7 @@ describe('Base inline save', () => {
           changing: false,
           submit: submitMock,
           showErrors: jest.fn(),
-          components: {},
+          components: [],
           onChange: jest.fn(),
           ecos: { form: null }
         }

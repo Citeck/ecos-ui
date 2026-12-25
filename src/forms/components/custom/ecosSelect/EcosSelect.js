@@ -1450,6 +1450,11 @@ export default class SelectComponent extends BaseComponent {
     return super.destroy();
   }
 
+  // The html5 widget has no Choices: it stays focused
+  openInlineEditor() {
+    this.choices && this.choices.showDropdown();
+  }
+
   focus() {
     this.focusableElement.focus();
   }
