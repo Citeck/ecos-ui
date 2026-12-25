@@ -7,6 +7,7 @@ import { runSaga } from 'redux-saga';
 
 import { initJournalSettingData, setJournalConfig, setJournalSetting, setPredicate } from '../../actions/journals';
 import {
+  getBoardData,
   setBoardConfig,
   setBoardList,
   setDataCards,
@@ -138,7 +139,50 @@ describe('kanban sagas tests', () => {
 
     expect(console.error).not.toHaveBeenCalled();
 
-    expect(dispatched).toHaveLength(1);
+    expect(dispatched).toHaveLength(2);
+    // The boards listed on the previous visit do not stay
+    expect(dispatched[1]).toEqual(setBoardList({ boardList: [], templateList: [], stateId }));
+  });
+
+  it('sagaGetBoardList > the view is unavailable whatever happens to the presets', async () => {
+    const getBoardSettings = jest.spyOn(api.kanban, 'getBoardSettings').mockRejectedValue(new Error('500'));
+    const dispatched = await wrapRunSaga(kanban.sagaGetBoardList);
+
+    expect(dispatched).toEqual([setIsEnabled({ isEnabled: false, stateId }), setBoardList({ boardList: [], templateList: [], stateId })]);
+    expect(getBoardSettings).not.toHaveBeenCalled();
+    getBoardSettings.mockRestore();
+  });
+
+  it('sagaGetBoardList > the boards are listed even when the presets have failed to load', async () => {
+    const getBoardSettings = jest.spyOn(api.kanban, 'getBoardSettings').mockRejectedValue(new Error('500'));
+    const dispatched = await wrapRunSaga(kanban.sagaGetBoardList, { journalId });
+
+    expect(dispatched).toEqual([
+      setIsEnabled({ isEnabled: true, stateId }),
+      setBoardList({ boardList: data.boardList, templateList: [], stateId })
+    ]);
+    getBoardSettings.mockRestore();
+  });
+
+  it('sagaGetBoardList > the switch to the view does not come before the boards to show in it', async () => {
+    let answer;
+    const getBoardSettings = jest.spyOn(api.kanban, 'getBoardSettings').mockReturnValue(new Promise(resolve => (answer = resolve)));
+    const dispatched = [];
+    const saga = runSaga(
+      { dispatch: action => dispatched.push(action), getState: () => ({}) },
+      kanban.sagaGetBoardList,
+      { api },
+      { payload: { journalId, stateId } }
+    );
+
+    await new Promise(resolve => setTimeout(resolve));
+    expect(getBoardSettings).toHaveBeenCalled();
+    expect(dispatched).toEqual([]);
+
+    answer([]);
+    await saga.done;
+    expect(dispatched.map(({ type }) => type)).toEqual([setIsEnabled().type, setBoardList().type]);
+    getBoardSettings.mockRestore();
   });
 
   it('sagaGetBoardConfig', async () => {
@@ -2972,5 +3016,134 @@ describe('kanban sagas tests', () => {
 
       expect(lastFilterParts()).toContainEqual(reverseFilter);
     });
+  });
+});
+
+describe('watchBoardData: parallel board loads', () => {
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  // Every getBoardConfig request waits until the test answers it, in whatever order it needs
+  const start = () => {
+    const answers = {};
+    const dispatched = [];
+    const listeners = [];
+    const subscribe = listener => {
+      listeners.push(listener);
+      return () => listeners.splice(listeners.indexOf(listener), 1);
+    };
+    const channel = { put: action => listeners.forEach(listener => listener(action)) };
+    const getBoardConfig = jest.fn(({ boardId }) => new Promise(resolve => (answers[boardId] = () => resolve({ name: boardId }))));
+    const task = runSaga({ subscribe, dispatch: action => dispatched.push(action), getState: () => ({}) }, kanban.watchBoardData, {
+      api: { ...api, kanban: { getBoardConfig, getTypeStatuses: jest.fn(), getBoardCards: jest.fn().mockResolvedValue([]) } }
+    });
+    // A load writes the config twice, the second time with the column colors
+    const loadedBoards = () => [
+      ...new Set(dispatched.filter(({ type }) => type === setBoardConfig().type).map(({ payload }) => payload.boardConfig.id))
+    ];
+
+    return { answers, channel, loadedBoards, task };
+  };
+
+  it('ignores a late answer for the board that has been left', async () => {
+    const { answers, channel, loadedBoards, task } = start();
+
+    channel.put(getBoardData({ stateId: 'tab-1', boardId: 'left' }));
+    channel.put(getBoardData({ stateId: 'tab-1', boardId: 'opened' }));
+    answers.opened();
+    await tick();
+    answers.left();
+    await tick();
+
+    expect(loadedBoards()).toEqual(['opened']);
+    task.cancel();
+  });
+
+  it('does not interrupt a load of another page tab', async () => {
+    const { answers, channel, loadedBoards, task } = start();
+
+    channel.put(getBoardData({ stateId: 'tab-1', boardId: 'first' }));
+    channel.put(getBoardData({ stateId: 'tab-2', boardId: 'second' }));
+    answers.first();
+    answers.second();
+    await tick();
+
+    expect(loadedBoards()).toEqual(['first', 'second']);
+    task.cancel();
+  });
+});
+
+describe('sagaReloadBoardData: another board is opened meanwhile (COREDEV-725)', () => {
+  const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  // Starts a reload of the opened board; the server answers only when the test asks it to
+  const start = async (kanbanState, payload) => {
+    const dispatched = [];
+    const listeners = [];
+    const answers = [];
+    const state = {
+      journals: { [stateId]: { journalConfig: data.journalConfig, journalSetting: data.journalSetting } },
+      kanban: { [stateId]: { boardConfig: data.boardConfig, formProps: data.formProps, dataCards: dataCardsWithRecords, ...kanbanState } }
+    };
+
+    spyGetBoardCards.mockImplementation(
+      ({ columns }) =>
+        new Promise(resolve =>
+          answers.push(() => resolve(boardCardsFor(columns, ({ id }) => ({ records: [{ id: `${id}-late`, cardId: id }], totalCount: 1 }))))
+        )
+    );
+    runSaga(
+      {
+        subscribe: listener => {
+          listeners.push(listener);
+          return () => listeners.splice(listeners.indexOf(listener), 1);
+        },
+        dispatch: action => dispatched.push(action),
+        getState: () => state
+      },
+      kanban.sagaReloadBoardData,
+      { api, logger: console.error },
+      { payload: { stateId, ...payload } }
+    );
+
+    for (let i = 0; i < 20 && !answers.length; i++) {
+      await tick();
+    }
+
+    expect(answers.length).toBeGreaterThan(0);
+    dispatched.length = 0;
+
+    return {
+      dispatched,
+      open: tab => [...listeners].forEach(listener => listener(getBoardData({ stateId: tab, boardId: 'opened' }))),
+      answer: async () => {
+        answers.forEach(resolve => resolve());
+        await tick();
+      }
+    };
+  };
+
+  afterEach(() => spyGetBoardCards.mockReset().mockResolvedValue([]));
+
+  it.each([
+    ['a silent refresh', {}, { silent: true }],
+    ['a full reload', { dataCards: [] }, {}]
+  ])('%s writes nothing after the board has been left', async (_, kanbanState, payload) => {
+    const { dispatched, open, answer } = await start(kanbanState, payload);
+
+    open(stateId);
+    await answer();
+
+    expect(dispatched.filter(({ type }) => type !== setRefreshing().type)).toEqual([]);
+    // The refresh button must not spin forever
+    payload.silent && expect(dispatched).toEqual([setRefreshing({ stateId, isRefreshing: false })]);
+  });
+
+  it('a board opened in another page tab does not interrupt the refresh', async () => {
+    const { dispatched, open, answer } = await start({}, { silent: true });
+
+    open('another-tab');
+    await answer();
+
+    expect(dispatched.some(({ type }) => type === setDataCards().type)).toBe(true);
   });
 });

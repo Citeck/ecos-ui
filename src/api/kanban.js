@@ -1,4 +1,4 @@
-import { SourcesId } from '@citeck/constants';
+import { DEFAULT_WORKSPACE_ID, SourcesId } from '@citeck/constants';
 import Records from '@citeck/records-core';
 
 import { getWorkspaceId } from '@/helpers/urls.js';
@@ -12,8 +12,35 @@ import { getWorkspaceId } from '@/helpers/urls.js';
 export const MAX_SWIMLANE_GROUPS = 500;
 
 export class KanbanApi {
-  getBoardList({ journalId }) {
-    return Records.get(`${SourcesId.RESOLVED_JOURNAL}@${journalId}`).load('boardRefs[]{id:?id,name}![]', true);
+  /**
+   * Boards of the journal that belong to the current workspace, followed by the global ones.
+   *
+   * The server returns the boards of every workspace, and an administrator is allowed to read them
+   * all, so the list is narrowed here (COREDEV-725). Boards of the current workspace go first because
+   * the first item is the board opened by default. A board without a workspace is one the user
+   * cannot read: for a readable board the server always fills it in, `default` for a global one.
+   */
+  async getBoardList({ journalId }) {
+    // Read before the request: it comes from the page address, which may change while we wait.
+    const workspaceId = getWorkspaceId();
+    const boards =
+      (await Records.get(`${SourcesId.RESOLVED_JOURNAL}@${journalId}`).load(
+        'boardRefs[]{id:?id,name,workspace:workspaceRef?localId}![]',
+        true
+      )) || [];
+
+    // Empty when workspaces are disabled: there is nothing to narrow the list by.
+    if (!workspaceId) {
+      return boards;
+    }
+
+    const ownBoards = boards.filter(({ workspace }) => workspace === workspaceId);
+
+    if (workspaceId === DEFAULT_WORKSPACE_ID) {
+      return ownBoards;
+    }
+
+    return [...ownBoards, ...boards.filter(({ workspace }) => workspace === DEFAULT_WORKSPACE_ID)];
   }
 
   getBoardConfig({ boardId = '' }) {
