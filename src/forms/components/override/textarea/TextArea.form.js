@@ -92,6 +92,23 @@ const languageSelection = {
   }
 };
 
+const viewAsMarkdown = {
+  type: 'checkbox',
+  input: true,
+  get label() {
+    return t('form-constructor.textarea.view-as-markdown.label');
+  },
+  get tooltip() {
+    return t('form-constructor.textarea.view-as-markdown.tooltip');
+  },
+  key: 'viewAsMarkdown',
+  weight: 417,
+  clearOnHide: true,
+  conditional: {
+    json: { '!': [{ var: 'data.editor' }] }
+  }
+};
+
 export default function (...extend) {
   return BaseEditForm(
     [
@@ -104,6 +121,7 @@ export default function (...extend) {
           },
           languageSelection,
           lexicalMaxLength,
+          viewAsMarkdown,
           {
             ...wysiwyg,
             description: 'Enter the WYSIWYG editor JSON configuration.',

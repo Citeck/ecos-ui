@@ -2689,6 +2689,8 @@
   "lexical.editor.char-limit.error": "<strong>Внимание!</strong> Лимит символов исчерпан. {{textLength}}/{{limit}}",
   "form-constructor.textarea.lexical-max-length.label": "Лимит символов",
   "form-constructor.textarea.lexical-max-length.tooltip": "Максимальное количество символов в редакторе. По умолчанию: 5 000 000",
+  "form-constructor.textarea.view-as-markdown.label": "Показывать как Markdown",
+  "form-constructor.textarea.view-as-markdown.tooltip": "В режиме просмотра значение поля выводится оформленным текстом: заголовки, списки, выделение",
   "form-constructor.textarea.script-context-type.label": "Тип контекста скрипта",
   "form-constructor.textarea.script-context-type.tooltip": "Выберите контекст выполнения скрипта для AI Ассистента",
   "form-constructor.textarea.script-context.bpmn-script-task": "Скриптовая задача BPMN",

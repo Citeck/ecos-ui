@@ -29,3 +29,49 @@
 .lexical-readonly-container {
   width: 100%;
 }
+
+// A value in view mode is bold (`view-mode.scss`): in a formatted text only headings and emphasis are.
+.formio-form_view-mode dd.textarea-markdown-view {
+  font-weight: 400;
+}
+
+// The app resets the markers of lists globally, and the headings of a page are too large for a field.
+.textarea-markdown-view {
+  overflow-wrap: anywhere;
+
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    margin: 12px 0 4px;
+    font-size: inherit;
+    font-weight: 700;
+    line-height: inherit;
+  }
+
+  p,
+  ul,
+  ol {
+    margin: 0 0 8px;
+  }
+
+  ul {
+    padding-left: 20px;
+    list-style: disc outside;
+  }
+
+  ol {
+    padding-left: 20px;
+    list-style: decimal outside;
+  }
+
+  > :first-child {
+    margin-top: 0;
+  }
+
+  > :last-child {
+    margin-bottom: 0;
+  }
+}
