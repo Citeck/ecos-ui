@@ -1,4 +1,4 @@
-import { DocLibUrlParams as DLUP, JournalUrlParams as JUP, SourcesId } from '@citeck/constants';
+import { JournalUrlParams as JUP, SourcesId } from '@citeck/constants';
 import { WidgetsKeys } from '@citeck/constants/widgets';
 import Records from '@citeck/records-core';
 import classNames from 'classnames';
@@ -48,7 +48,7 @@ import { Well } from '@/components/common/form';
 import { pagesStore } from '@/helpers/indexedDB';
 import { wrapArgs } from '@/helpers/redux';
 import { showModalJson } from '@/helpers/tools';
-import { equalsQueryUrls, getSearchParams, updateCurrentUrl } from '@/helpers/urls';
+import { getSearchParams, updateCurrentUrl } from '@/helpers/urls';
 import { animateScrollTo, getBool, getCurrentUserName, t } from '@/helpers/util';
 import { selectCommonJournalPageProps, selectJournalConfig, selectWidgetsConfig } from '@/selectors/journals';
 import { selectJournalsPageFixedPageSize } from '@/selectors/view';
@@ -70,7 +70,6 @@ const mapStateToProps = (state, props) => {
     isMobile: get(state, 'view.isMobile'),
     pageTabsIsShow: get(state, 'pageTabs.isShow'),
     location: get(state, 'router.location', {}),
-    _url: window.location.href,
     hasFixedPageSize: !!selectJournalsPageFixedPageSize(state),
     searchParams,
     widgetsConfig,
@@ -117,6 +116,7 @@ class Journals extends React.Component {
   _journalFooterRef = null;
   _journalMenuRef = null;
   _toggleMenuTimerId = null;
+  _lastActiveSearchParams = null;
 
   constructor(props) {
     super(props);
@@ -153,6 +153,22 @@ class Journals extends React.Component {
     return newState;
   }
 
+  normalizeSearchParams = (rawSearchParams = this.props.searchParams) => {
+    const searchParams = { ...rawSearchParams };
+    let viewMode = searchParams[JUP.VIEW_MODE];
+
+    if (isPreview(viewMode)) {
+      viewMode = JVM.TABLE;
+      searchParams[JUP.VIEW_WIDGET_PREVIEW] = 'true';
+      searchParams[JUP.VIEW_MODE] = viewMode;
+    } else if (isUnknownView(viewMode)) {
+      viewMode = JVM.TABLE;
+      searchParams[JUP.VIEW_MODE] = viewMode;
+    }
+
+    return { searchParams, viewMode };
+  };
+
   updateViewMode = viewMode => {
     this.props.toggleViewMode(viewMode);
     if (get(this.props, 'searchParams.journalId')) {
@@ -161,24 +177,18 @@ class Journals extends React.Component {
   };
 
   componentDidMount() {
-    let { searchParams } = this.props;
-    let viewMode = searchParams.viewMode;
+    const rawViewMode = get(this.props, ['searchParams', JUP.VIEW_MODE]);
+    const { searchParams, viewMode } = this.normalizeSearchParams();
 
-    if (isPreview(viewMode)) {
-      viewMode = JVM.TABLE;
-      searchParams.viewWidgets = 'true';
-      searchParams.viewMode = viewMode;
+    if (isPreview(rawViewMode)) {
       updateCurrentUrl({ viewWidgets: true });
     }
 
     this.props.fetchBreadcrumbs();
 
-    if (isUnknownView(viewMode)) {
-      viewMode = JVM.TABLE;
-      searchParams.viewMode = viewMode;
-    }
-
     this.updateViewMode(viewMode);
+
+    this._lastActiveSearchParams = this.props.isActivePage !== false ? searchParams : null;
 
     if (!isEqual(searchParams, this.props.urlParams)) {
       this.props.setUrl(searchParams);
@@ -199,7 +209,6 @@ class Journals extends React.Component {
 
   componentDidUpdate(prevProps, prevState, snapshot) {
     const {
-      _url,
       isActivePage,
       stateId,
       viewMode,
@@ -207,13 +216,13 @@ class Journals extends React.Component {
       widgetsConfig,
       isLoadingGrid,
       searchParams,
+      urlParams,
       location,
       journalConfig,
       reloadGrid
     } = this.props;
     const { reloadDataOnFocus } = journalConfig;
     const { journalId, initiatedWidgetsConfig } = this.state;
-    const prevSearchParams = prevProps.searchParams;
 
     if (
       reloadDataOnFocus &&
@@ -226,11 +235,6 @@ class Journals extends React.Component {
 
     const { isLeftPositionWidgets } = widgetsConfig || {};
     const prevIsLeftPositionWidgets = get(prevProps, 'widgetsConfig.isLeftPositionWidgets');
-
-    if (journalId && !isEqual(get(searchParams, 'recordRef'), get(prevSearchParams, 'recordRef'))) {
-      this.props.fetchBreadcrumbs();
-      this.props.reloadGrid({ skipCount: 0, page: 1 });
-    }
 
     if (
       initiatedWidgetsConfig &&
@@ -256,31 +260,44 @@ class Journals extends React.Component {
       this.setState({ menuOpen: false });
     }
 
-    const isEqualView = equalsQueryUrls({
-      urls: [_url, prevProps._url],
-      compareBy: [JUP.VIEW_MODE]
-    });
+    if (isActivePage) {
+      const { searchParams: normalizedSearchParams, viewMode: nextViewMode } = this.normalizeSearchParams(searchParams);
+      const prevActiveSearchParams = this._lastActiveSearchParams;
+      const isSearchParamsChanged = !isEqual(normalizedSearchParams, prevActiveSearchParams);
+      const prevActiveViewMode = get(prevActiveSearchParams, JUP.VIEW_MODE);
 
-    if (!isEqualView && viewMode && prevProps.viewMode === viewMode) {
-      this.componentDidMount();
-      return;
-    }
+      if (
+        journalId &&
+        prevActiveSearchParams &&
+        !isEqual(get(normalizedSearchParams, JUP.RECORD_REF), get(prevActiveSearchParams, JUP.RECORD_REF))
+      ) {
+        this.props.fetchBreadcrumbs();
+        this.props.reloadGrid({ skipCount: 0, page: 1 });
+      }
 
-    if (journalId && journalId !== prevState.journalId) {
+      if (viewMode && prevProps.viewMode === viewMode && nextViewMode !== viewMode && nextViewMode !== prevActiveViewMode) {
+        this.componentDidMount();
+        return;
+      }
+
+      if (journalId && journalId !== prevState.journalId) {
+        this.props.getTypeRef(journalId);
+        this.props.getBoardList(journalId);
+        this.props.checkHierarchyEnabled(journalId);
+      }
+
+      if ((journalId && isSearchParamsChanged) || prevProps.stateId !== stateId) {
+        this._lastActiveSearchParams = normalizedSearchParams;
+        if (!isEqual(normalizedSearchParams, urlParams) || prevProps.stateId !== stateId) {
+          this.props.setUrl(normalizedSearchParams);
+        }
+      } else if (isSearchParamsChanged) {
+        this._lastActiveSearchParams = normalizedSearchParams;
+      }
+    } else if (journalId && journalId !== prevState.journalId) {
       this.props.getTypeRef(journalId);
       this.props.getBoardList(journalId);
       this.props.checkHierarchyEnabled(journalId);
-    }
-
-    const isEqualQuery = equalsQueryUrls({
-      urls: [_url, prevProps._url],
-      ignored: [JUP.SHOW_PREVIEW, JUP.VIEW_MODE, DLUP.FOLDER_ID, DLUP.SEARCH]
-    });
-
-    const isActiveChanged = journalId && isActivePage && prevProps.isActivePage && !isEqualQuery;
-
-    if (isActiveChanged || prevProps.stateId !== stateId) {
-      this.props.setUrl(searchParams);
     }
 
     if (tabId && journalId && journalId !== prevState.journalId) {

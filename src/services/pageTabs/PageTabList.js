@@ -445,8 +445,9 @@ typeof window !== 'undefined' &&
 
     if (founded) {
       tabs.forEach(tab => {
-        tab.isActive = tab.link === founded.link;
+        tab.isActive = tab === founded;
       });
+      founded.link = link;
     } else {
       const newTab = new PageTab({
         title: t(TITLE.LOADING),

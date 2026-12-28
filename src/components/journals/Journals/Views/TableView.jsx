@@ -60,7 +60,7 @@ function mapDispatchToProps(dispatch, props) {
     execRecordsAction: (records, action, context) => dispatch(execRecordsAction(w({ records, action, context }))),
     getJournalsData: options => dispatch(getJournalsData(w(options))),
     reloadJournalConfig: (journalId, force, callback) => dispatch(reloadJournalConfig(w({ journalId, w, force, callback }))),
-    reloadGrid: () => dispatch(reloadGrid(w({}))),
+    reloadGrid: (options = {}) => dispatch(reloadGrid(w(options))),
     runSearch: text => dispatch(runSearch({ text, stateId: props.stateId })),
     saveJournalSetting: (id, settings, callback) => dispatch(saveJournalSetting(w({ id, settings, callback }))),
     setSelectedRecords: records => dispatch(setSelectedRecords(w(records))),
@@ -88,22 +88,38 @@ class TableView extends React.Component {
       return;
     }
 
+    const isSearchChanged = urlParams[JUP.SEARCH] !== get(prevProps, ['urlParams', JUP.SEARCH]);
+    const isUserConfigChanged = urlParams[JUP.USER_CONFIG_ID] !== get(prevProps, ['urlParams', JUP.USER_CONFIG_ID]);
+
     if (prevProps.journalId !== journalId || (stateId && prevProps.stateId !== stateId) || this.state.isClose) {
-      this.setState({ isClose: false }, () => this.props.getJournalsData({ force }));
-    }
-
-    if (urlParams[JUP.SEARCH] !== get(prevProps, ['urlParams', JUP.SEARCH])) {
-      this.props.getJournalsData({ force });
-    }
-
-    // A reused/persisted journal tab (deduped by journalId) keeps its previously loaded grid when only
-    // userConfigId changes (e.g. an assistant "link to selection"), so the saved filter isn't re-applied.
-    // setUrl synchronously refreshes store.url before the saga reads userConfigId from it (didUpdate runs
-    // child-before-parent, so Journals' own setUrl hasn't fired yet). savePredicate:false prevents the new
-    // userConfig predicate from being overwritten by the stale one already in the store.
-    if (urlParams[JUP.USER_CONFIG_ID] !== get(prevProps, ['urlParams', JUP.USER_CONFIG_ID])) {
+      this.setState({ isClose: false }, () =>
+        this.props.getJournalsData({
+          force,
+          ...(isSearchChanged ? { forcePagination: true, search: urlParams[JUP.SEARCH] || '' } : {})
+        })
+      );
+    } else if (isUserConfigChanged) {
+      // A reused/persisted journal tab (deduped by journalId) keeps its previously loaded grid when only
+      // userConfigId changes (e.g. an assistant "link to selection"), so the saved filter isn't re-applied.
+      // setUrl synchronously refreshes store.url before the saga reads userConfigId from it (didUpdate runs
+      // child-before-parent, so Journals' own setUrl hasn't fired yet). savePredicate:false prevents the new
+      // userConfig predicate from being overwritten by the stale one already in the store.
       this.props.setUrl(urlParams);
-      this.props.getJournalsData({ force: true, savePredicate: false });
+      this.props.getJournalsData({
+        force: true,
+        savePredicate: false,
+        ...(isSearchChanged ? { forcePagination: true, search: urlParams[JUP.SEARCH] || '' } : {})
+      });
+    } else if (isSearchChanged) {
+      const { journalConfig, grid } = this.props;
+      const isGridReady = Boolean(get(journalConfig, 'id') && get(grid, 'journalId') === get(journalConfig, 'id'));
+      const search = urlParams[JUP.SEARCH] || '';
+
+      if (isGridReady) {
+        this.props.reloadGrid({ search, pagination: { skipCount: 0, page: 1 } });
+      } else {
+        this.props.getJournalsData({ force, forcePagination: true, search });
+      }
     }
   }
 
