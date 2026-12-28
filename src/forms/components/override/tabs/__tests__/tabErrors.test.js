@@ -1,3 +1,4 @@
+import { getEmptyRequiredMode, showEmptyRequired } from '../../../../emptyRequired';
 import { TestForm } from '../../../../test/forms2/TestForm';
 import { TAB_ERROR_ICON_CLASS, TAB_ERRORS_CLASS, TAB_INVALID_CLASS } from '../tabErrors';
 
@@ -474,7 +475,7 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     expect(topAlertText).toContain('Other plain field');
   });
 
-  it('marks required fields and parent/nested tabs in view mode when showValidationInViewMode is enabled', async () => {
+  it('marks only the tabs, parent and nested, in view mode when showValidationInViewMode is enabled', async () => {
     const viewModeDefinition = {
       components: [
         {
@@ -559,8 +560,9 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     const innerTabs = form.getComponent('innerTabs');
 
     expect(innerField.element.tagName).toBe('DL');
-    expect(innerField.element.classList.contains('has-error')).toBe(true);
-    expect(innerField.element.querySelector('.invalid-feedback')).not.toBeNull();
+    // the field itself stays as it is, the tabs alone tell where something is missing (COREDEV-603)
+    expect(innerField.element.classList.contains('has-error')).toBe(false);
+    expect(innerField.element.querySelector('.help-block')).toBeNull();
     expect(disabledField.element.classList.contains('has-error')).toBe(false);
 
     expect(outerTabs.tabLinks[0].classList.contains(TAB_INVALID_CLASS)).toBe(true);
@@ -594,7 +596,7 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     expect(form.getComponent('generalField').element.classList.contains('has-error')).toBe(false);
   });
 
-  it('preserves has-error and tab marker after inline draft save in both save paths when showValidationInViewMode is enabled (W25-UI-01)', async () => {
+  it('keeps the tab marker and leaves no field error after inline draft save in both save paths when showValidationInViewMode is enabled (W25-UI-01)', async () => {
     const wrapper = await TestForm.create(tabsDefinition, {
       readOnly: true,
       viewAsHtml: true,
@@ -606,6 +608,8 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     const form = wrapper.getForm();
     form.submit = jest.fn(() => Promise.resolve());
     form.ecos = { form: { softReload: jest.fn(() => Promise.resolve({ changed: false, rebuilt: false })) } };
+
+    showEmptyRequired(form, getEmptyRequiredMode(form.options));
 
     const general = form.getComponent('generalField');
     const tabs = form.getComponent('tabs');
@@ -620,8 +624,8 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     await openInlineEdit(general);
     await general.silentSaveForm();
 
-    expect(general.element.classList.contains('has-error')).toBe(true);
-    expect(general.element.querySelector('.invalid-feedback')).not.toBeNull();
+    expect(general.element.classList.contains('has-error')).toBe(false);
+    expect(general.element.querySelector('.help-block')).toBeNull();
     expect(tabs.tabLinks[0].classList.contains(TAB_INVALID_CLASS)).toBe(true);
     expect(getTopAlert(form)).toBeNull();
 
@@ -630,12 +634,12 @@ describe('Form tabs error indication (COREDEV-431)', () => {
     general._inlineEditSaveButton.click();
     await new Promise(resolve => setTimeout(resolve, 0));
 
-    expect(general.element.classList.contains('has-error')).toBe(true);
-    expect(general.element.querySelector('.invalid-feedback')).not.toBeNull();
+    expect(general.element.classList.contains('has-error')).toBe(false);
+    expect(general.element.querySelector('.help-block')).toBeNull();
     expect(tabs.tabLinks[0].classList.contains(TAB_INVALID_CLASS)).toBe(true);
     expect(getTopAlert(form)).toBeNull();
 
-    // Once filled and saved, has-error and tab marker clear cleanly
+    // Once filled and saved, the tab marker clears
     await openInlineEdit(general);
     general.setValue('filled');
     await general.silentSaveForm();

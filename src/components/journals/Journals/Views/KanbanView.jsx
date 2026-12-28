@@ -11,6 +11,7 @@ import { connect } from 'react-redux';
 import { Dropdown } from '@/components/common/form';
 import Kanban, { Bar } from '../Kanban';
 import SwimlaneGroupingDropdown from '../Kanban/SwimlaneGroupingDropdown';
+import ViewTabs from '../ViewTabs';
 import { isKanban, Labels } from '@/components/journals/Journals/constants';
 
 import {
@@ -88,6 +89,10 @@ class KanbanView extends React.Component {
     isClose: true
   };
 
+  // Board of the last load this view started. `boardConfig` cannot tell it: until the answer arrives the
+  // store still holds the previous board.
+  requestedBoardId = undefined;
+
   componentDidUpdate(prevProps, prevState, snapshot) {
     const { isActivePage, stateId, urlParams = {}, boardList, journalId, withForceUpdate: force } = this.props;
 
@@ -103,7 +108,15 @@ class KanbanView extends React.Component {
     // Substitute the current params so only genuine changes register.
     const prevUrlParams = prevProps.isActivePage ? get(prevProps, 'urlParams', {}) : urlParams;
 
-    if (!prevProps.isActivePage && isActivePage) {
+    // The board of the address is compared with the one requested last, not with the previous address:
+    // the address may change while a board is loading, or while this page tab is not the active one.
+    // Without a loaded list there is no board to open: its arrival opens the board itself, and an empty
+    // list means that the view is unavailable.
+    const selectedBoardId = this.getSelectedBoardFromUrl();
+    const hasBoards = !isEmpty(boardList);
+    const isBoardChanged = hasBoards && selectedBoardId !== this.requestedBoardId;
+
+    if (hasBoards && !prevProps.isActivePage && isActivePage && !isBoardChanged) {
       // Coming back to this page tab: the URL diff above is neutralized, so trigger the in-place data
       // refresh explicitly. The saga drops the dispatch if a refresh/load is already in flight (e.g. the
       // one sagaToggleViewMode fires when the view mode really changed), so double dispatch is safe.
@@ -114,19 +127,23 @@ class KanbanView extends React.Component {
       this.props.getJournalsData({ force, savePredicate: true });
     }
 
-    if (urlParams[JUP.SEARCH] !== prevUrlParams[JUP.SEARCH]) {
+    if (hasBoards && urlParams[JUP.SEARCH] !== prevUrlParams[JUP.SEARCH]) {
       // The silent reload re-reads the search text from the URL while refreshing the loaded volumes
       // in place — a full skeleton reload here is exactly what COREDEV-426 removes.
       this.props.reloadBoardData({ silent: true });
     }
 
-    // Second guard for the same class of false positive: whatever the previous URL said, the board
-    // does not need reloading when the requested board is the one already loaded.
-    const isBoardIdChanged = urlParams[KUP.BOARD_ID] !== prevUrlParams[KUP.BOARD_ID] && (urlParams[KUP.BOARD_ID] || '') !== this.boardId;
+    if (!hasBoards) {
+      this.requestedBoardId = undefined;
+      !this.state.isClose && this.setState({ isClose: true });
 
-    if (!isEqualWith(boardList, prevProps.boardList, isEqual) || (!isEmpty(boardList) && this.state.isClose) || isBoardIdChanged) {
+      return;
+    }
+
+    if (!isEqualWith(boardList, prevProps.boardList, isEqual) || this.state.isClose || isBoardChanged) {
+      this.requestedBoardId = selectedBoardId;
       this.setState({ isClose: false }, () => {
-        this.props.getBoardData(this.getSelectedBoardFromUrl(), urlParams.journalSettingId || '');
+        this.props.getBoardData(selectedBoardId, urlParams.journalSettingId || '');
       });
     }
 
@@ -153,14 +170,26 @@ class KanbanView extends React.Component {
     return `${SourcesId.BOARD}@${id}`;
   }
 
+  /**
+   * Board requested by the page address, or the default one when the address names no board of the list.
+   *
+   * The address holds the workspace and the board independently, so it may name a board of another
+   * workspace. Its cards are still selected by the current workspace, i.e. it would open with the
+   * columns of one workspace and the cards of another — such a board is not opened (COREDEV-725).
+   */
   getSelectedBoardFromUrl() {
     const { urlParams = {}, boardList } = this.props;
+    const boardId = urlParams[KUP.BOARD_ID];
+    // A link may name the board by its local id alone, as `getLinkTargetRefs` allows
+    const boardRef = boardId && !boardId.includes('@') ? `${SourcesId.BOARD}@${boardId}` : boardId;
+    const requested = (boardList || []).find(({ id }) => id === boardRef);
 
-    return urlParams.boardId || get(boardList, '[0].id');
+    return get(requested, 'id') || get(boardList, '[0].id');
   }
 
   handleChangeBoard = board => {
-    if (!isNil(board)) {
+    // The open board is not loaded again, so there would be nothing to end the loading started by the selection
+    if (!isNil(board) && board.id !== this.getSelectedBoardFromUrl()) {
       this.props.selectBoardId(board.id);
     }
   };
@@ -202,11 +231,34 @@ class KanbanView extends React.Component {
     );
   };
 
+  /**
+   * The page address may ask for the kanban view of a journal that has no board to show: a saved link,
+   * or a journal whose boards all belong to other workspaces. No board is ever opened then, so without
+   * this the page stays blank, with no way to choose another view (COREDEV-725).
+   */
+  renderUnavailable() {
+    const { UnavailableView, isEnabled, viewMode, stateId, bodyClassName } = this.props;
+
+    // `isEnabled` is undefined until the board list is loaded
+    if (isEnabled !== false || !isKanban(viewMode)) {
+      return null;
+    }
+
+    return (
+      <div className={classNames('ecos-journal-view__kanban px-3', bodyClassName)}>
+        <div className="ecos-journal-view__kanban-top d-flex justify-content-end mb-2">
+          <ViewTabs stateId={stateId} />
+        </div>
+        <UnavailableView />
+      </div>
+    );
+  }
+
   render() {
     const { isClose } = this.state;
 
     if (isClose) {
-      return null;
+      return this.renderUnavailable();
     }
 
     const {

@@ -4,6 +4,7 @@ import { call, put, takeEvery } from 'redux-saga/effects';
 import { backPageFromTransitionsHistory } from '../actions/app';
 import { backExecuteAction, getActions, runExecuteAction, setActions, setLoading } from '../actions/recordActions';
 import { ActionTypes } from '@/components/core/Records/actions/constants';
+import { isErrorNotified, isSilentActionError } from '@/components/core/Records/actions/util/errorUtils';
 import { t } from '../helpers/util';
 
 import { NotificationManager } from '@/services/notifications';
@@ -30,7 +31,7 @@ function* sagaGetActions({ api }, { payload }) {
   }
 }
 
-function* sagaExecuteAction({ api }, { payload }) {
+export function* sagaExecuteAction({ api }, { payload }) {
   const { record, action, stateId } = payload;
 
   try {
@@ -51,7 +52,9 @@ function* sagaExecuteAction({ api }, { payload }) {
     }
   } catch (e) {
     yield put(backExecuteAction({ stateId }));
-    notify('error', 'records-actions.error.execute-action');
+    if (!isErrorNotified(e) && !isSilentActionError(e)) {
+      notify('error', 'records-actions.error.execute-action');
+    }
     console.error('[recordActions/sagaExecuteAction saga] error', e);
   }
 }

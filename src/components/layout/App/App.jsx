@@ -21,13 +21,13 @@ import AIAssistantContainer from '@/components/ai/AIAssistant/AIAssistantContain
 
 import { initAppSettings } from '@/actions/app';
 import { addTab, setTab, updateTab } from '@/actions/pageTabs';
-import {goToDefaultFromBlockedWs, joinToWorkspace, updateUIWorkspace} from '@/actions/workspaces';
+import { goToDefaultFromBlockedWs, joinToWorkspace, updateUIWorkspace } from '@/actions/workspaces';
 import { BASE_URLS_REDIRECT, Pages, pagesWithOnlyContent, RELOCATED_URL, URL as Urls } from '@citeck/constants';
 import { allowedModes } from '@citeck/constants';
 import { BASE_LEFT_MENU_ID, MenuTypes } from '@citeck/constants/menu';
 import { PANEL_CLASS_NAME } from '@citeck/constants/pageTabs';
 import { showWarningMessage } from '@/helpers/tools';
-import { initClassToColorMap } from "@/helpers/lexical";
+import { initClassToColorMap } from '@/helpers/lexical';
 import { getLinkWithWs, getWorkspaceId } from '@/helpers/urls';
 import { getEnabledWorkspaces, isMobileAppWebView, t } from '@/helpers/util';
 import Page from '@/pages';
@@ -74,7 +74,7 @@ const allowedLinks = [
 
   Urls.BPMN_ADMIN_PROCESS,
   Urls.BPMN_ADMIN_INSTANCE,
-  Urls.BPMN_MIGRATION,
+  Urls.BPMN_MIGRATION
 ];
 
 if (allowedModes.includes(process.env.NODE_ENV)) {
@@ -94,14 +94,7 @@ class App extends Component {
   }
 
   componentDidUpdate(prevProps, prevState, snapshot) {
-    const {
-      location,
-      defaultWorkspace,
-      workspace,
-      addTab,
-      isBlockedCurrentWorkspace,
-      updateUIWorkspace
-    } = this.props;
+    const { location, defaultWorkspace, workspace, addTab, isBlockedCurrentWorkspace, updateUIWorkspace } = this.props;
     const { homePageLink = '' } = workspace || {};
 
     const prevSearch = get(prevProps, 'location.search');
@@ -129,7 +122,7 @@ class App extends Component {
         if (BASE_URLS_REDIRECT.includes(location.pathname)) {
           addTab({
             data: { link: newHomePageLink, isActive: true, isLoading: true },
-            params: { workspaceId },
+            params: { workspaceId }
           });
         }
       }
@@ -148,45 +141,55 @@ class App extends Component {
   }
 
   get propsWarningBlockedWorkspace() {
-    const { isBlockedCurrentWorkspace, blockedCurrentWorkspace, goToDefaultFromBlockedWs, joinToWorkspace, isLoadingActionWorkspace = false } = this.props;
+    const {
+      isBlockedCurrentWorkspace,
+      blockedCurrentWorkspace,
+      goToDefaultFromBlockedWs,
+      joinToWorkspace,
+      isLoadingActionWorkspace = false
+    } = this.props;
     const enabledWorkspaces = getEnabledWorkspaces();
 
     const isPublicWorkspace = get(blockedCurrentWorkspace, 'visibility') === 'PUBLIC';
 
-    const warningMessage = isPublicWorkspace && blockedCurrentWorkspace.name ?
-      t('workspaces.error-blocked-public.msg', { wsName: blockedCurrentWorkspace.name }) : t('workspaces.error-blocked.msg');
+    const warningMessage =
+      isPublicWorkspace && blockedCurrentWorkspace.name
+        ? t('workspaces.error-blocked-public.msg', { wsName: blockedCurrentWorkspace.name })
+        : t('workspaces.error-blocked.msg');
 
     const goToDefaultWorkspaceLabelBtn = t('workspaces.error-blocked.action.msg');
     const joinToWorkspaceLabelBtn = t('workspaces.join.message');
 
-    const buttons = isPublicWorkspace ? [
-      {
-        loading: isLoadingActionWorkspace,
-        className: 'ecos-btn_blue',
-        key: 'join-action',
-        onClick: () => joinToWorkspace({ wsId: get(blockedCurrentWorkspace, 'id') }),
-        label: joinToWorkspaceLabelBtn
-      },
-      {
-        key: 'action',
-        onClick: () => goToDefaultFromBlockedWs(),
-        label: goToDefaultWorkspaceLabelBtn
-      }
-    ] : [
-      {
-        className: 'ecos-btn_blue',
-        key: 'action',
-        onClick: () => goToDefaultFromBlockedWs(),
-        label: goToDefaultWorkspaceLabelBtn
-      }
-    ];
+    const buttons = isPublicWorkspace
+      ? [
+          {
+            loading: isLoadingActionWorkspace,
+            className: 'ecos-btn_blue',
+            key: 'join-action',
+            onClick: () => joinToWorkspace({ wsId: get(blockedCurrentWorkspace, 'id') }),
+            label: joinToWorkspaceLabelBtn
+          },
+          {
+            key: 'action',
+            onClick: () => goToDefaultFromBlockedWs(),
+            label: goToDefaultWorkspaceLabelBtn
+          }
+        ]
+      : [
+          {
+            className: 'ecos-btn_blue',
+            key: 'action',
+            onClick: () => goToDefaultFromBlockedWs(),
+            label: goToDefaultWorkspaceLabelBtn
+          }
+        ];
 
     const propsWarning = {
       className: 'ecos-modal__btn_full app-warning-message',
       warningMessage: enabledWorkspaces && isBlockedCurrentWorkspace && warningMessage,
       onHide: () => showWarningMessage(propsWarning),
       buttons
-    }
+    };
 
     return propsWarning;
   }
@@ -264,10 +267,10 @@ class App extends Component {
   }
 
   renderRedirectOldRoots = () => {
-    return Object.keys(RELOCATED_URL).map((key) => <Redirect key={key} from={key} to={RELOCATED_URL[key]} />);
+    return Object.keys(RELOCATED_URL).map(key => <Redirect key={key} from={key} to={RELOCATED_URL[key]} />);
   };
 
-  renderCachedRouter = React.memo((props) => {
+  renderCachedRouter = React.memo(props => {
     const { tab } = props;
     const isCurrent = PageTabList.isActiveTab(tab.id);
     const baseCacheRouteProps = {
@@ -275,12 +278,12 @@ class App extends Component {
       needUseFullPath: true,
       when: 'always',
       isCurrent,
-      tabLink: tab.link,
+      tabLink: tab.link
     };
     const basePageProps = {
       tabId: tab.id,
       tabLink: tab.link,
-      enableCache: true,
+      enableCache: true
     };
     const styles = tab.isActive ? undefined : { display: 'none' };
 
@@ -292,116 +295,113 @@ class App extends Component {
               {...baseCacheRouteProps}
               path={Urls.DASHBOARD}
               exact
-              render={(props) => <Page pageKey={Pages.DASHBOARD} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.DASHBOARD} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               cacheKey="admin"
               path={Urls.ADMIN_PAGE}
-              render={(props) => <Page pageKey={Pages.BPMN} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.BPMN} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.JOURNAL}
-              render={(props) => <Page pageKey={Pages.JOURNAL} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.JOURNAL} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               cacheKey="dev-tools"
               path={Urls.DEV_TOOLS}
-              render={(props) => <Page pageKey={Pages.DEV_TOOLS} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.DEV_TOOLS} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.BPMN_EDITOR}
-              render={(props) => <Page pageKey={Pages.BPMN_EDITOR} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.BPMN_EDITOR} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.BPMN_ADMIN_PROCESS}
-              render={(props) => <Page pageKey={Pages.BPMN_ADMIN_PROCESS} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.BPMN_ADMIN_PROCESS} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.BPMN_ADMIN_INSTANCE}
-              render={(props) => <Page pageKey={Pages.BPMN_ADMIN_INSTANCE} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.BPMN_ADMIN_INSTANCE} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.BPMN_MIGRATION}
-              render={(props) => <Page pageKey={Pages.BPMN_MIGRATION} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.BPMN_MIGRATION} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.CMMN_EDITOR}
-              render={(props) => <Page pageKey={Pages.CMMN_EDITOR} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.CMMN_EDITOR} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.DMN_EDITOR}
-              render={(props) => <Page pageKey={Pages.DMN_EDITOR} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.DMN_EDITOR} {...props} {...basePageProps} footer={null} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.CAMEL_DSL_EDITOR}
-              render={(props) => <Page pageKey={Pages.CAMEL_DSL_EDITOR} {...props} {...basePageProps} footer={null} />}
+              render={props => <Page pageKey={Pages.CAMEL_DSL_EDITOR} {...props} {...basePageProps} footer={null} />}
             />
             {/* --- TIMESHEETs start */}
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET}
               exact
-              render={(props) => <Page pageKey={Pages.TIMESHEET_MY} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.TIMESHEET_MY} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_IFRAME}
               exact
-              render={(props) => <Page pageKey={Pages.TIMESHEET_MY} {...props} {...basePageProps} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_MY} {...props} {...basePageProps} withoutFooter />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_SUBORDINATES}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_IFRAME_SUBORDINATES}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} {...basePageProps} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} {...basePageProps} withoutFooter />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_FOR_VERIFICATION}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_IFRAME_FOR_VERIFICATION}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} {...basePageProps} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} {...basePageProps} withoutFooter />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_DELEGATED}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} {...basePageProps} />}
+              render={props => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} {...basePageProps} />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.TIMESHEET_IFRAME_DELEGATED}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} {...basePageProps} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} {...basePageProps} withoutFooter />}
             />
             <CacheRoute
               {...baseCacheRouteProps}
               path={Urls.ORGSTRUCTURE}
-              render={(props) => <Page pageKey={Pages.ORGSTRUCTURE} {...props} {...basePageProps} withoutFooter />}
+              render={props => <Page pageKey={Pages.ORGSTRUCTURE} {...props} {...basePageProps} withoutFooter />}
             />
             {/* --- TIMESHEETs end */}
 
             {/* temporary routes */}
-            <Route
-              path="/v2/debug/formio-develop"
-              render={(props) => <Page pageKey={Pages.DEBUG_FORMIO} {...props} {...basePageProps} />}
-            />
-            <Route path="/v2/debug/tree" render={(props) => <Page pageKey={Pages.DEBUG_TREE} {...props} {...basePageProps} />} />
+            <Route path="/v2/debug/formio-develop" render={props => <Page pageKey={Pages.DEBUG_FORMIO} {...props} {...basePageProps} />} />
+            <Route path="/v2/debug/tree" render={props => <Page pageKey={Pages.DEBUG_TREE} {...props} {...basePageProps} />} />
 
             {this.renderRedirectOldRoots()}
             <Redirect to={this.#homePageLink} />
@@ -416,41 +416,41 @@ class App extends Component {
       <div className="ecos-main-content">
         <Suspense fallback={<PageLoader withoutHeader withoutSidebar withoutTabsPanel />}>
           <Switch>
-            <Route path={Urls.DASHBOARD} exact render={(props) => <Page pageKey={Pages.DASHBOARD} {...props} />} />
-            <Route path={Urls.ADMIN_PAGE} render={(props) => <Page pageKey={Pages.BPMN} {...props} />} />
-            <Route path={Urls.JOURNAL} render={(props) => <Page pageKey={Pages.JOURNAL} {...props} />} />
-            <Route path={Urls.DEV_TOOLS} render={(props) => <Page pageKey={Pages.DEV_TOOLS} {...props} />} />
-            <Route path={Urls.BPMN_EDITOR} render={(props) => <Page pageKey={Pages.BPMN_EDITOR} {...props} />} />
-            <Route path={Urls.BPMN_ADMIN_PROCESS} render={(props) => <Page pageKey={Pages.BPMN_ADMIN_PROCESS} {...props} />} />
-            <Route path={Urls.BPMN_ADMIN_INSTANCE} render={(props) => <Page pageKey={Pages.BPMN_ADMIN_INSTANCE} {...props} />} />
-            <Route path={Urls.BPMN_MIGRATION} render={(props) => <Page pageKey={Pages.BPMN_MIGRATION} {...props} />} />
-            <Route path={Urls.CMMN_EDITOR} render={(props) => <Page pageKey={Pages.CMMN_EDITOR} {...props} />} />
-            <Route path={Urls.DMN_EDITOR} render={(props) => <Page pageKey={Pages.DMN_EDITOR} {...props} />} />
-            <Route path={Urls.CAMEL_DSL_EDITOR} render={(props) => <Page pageKey={Pages.CAMEL_DSL_EDITOR} {...props} />} />
+            <Route path={Urls.DASHBOARD} exact render={props => <Page pageKey={Pages.DASHBOARD} {...props} />} />
+            <Route path={Urls.ADMIN_PAGE} render={props => <Page pageKey={Pages.BPMN} {...props} />} />
+            <Route path={Urls.JOURNAL} render={props => <Page pageKey={Pages.JOURNAL} {...props} />} />
+            <Route path={Urls.DEV_TOOLS} render={props => <Page pageKey={Pages.DEV_TOOLS} {...props} />} />
+            <Route path={Urls.BPMN_EDITOR} render={props => <Page pageKey={Pages.BPMN_EDITOR} {...props} />} />
+            <Route path={Urls.BPMN_ADMIN_PROCESS} render={props => <Page pageKey={Pages.BPMN_ADMIN_PROCESS} {...props} />} />
+            <Route path={Urls.BPMN_ADMIN_INSTANCE} render={props => <Page pageKey={Pages.BPMN_ADMIN_INSTANCE} {...props} />} />
+            <Route path={Urls.BPMN_MIGRATION} render={props => <Page pageKey={Pages.BPMN_MIGRATION} {...props} />} />
+            <Route path={Urls.CMMN_EDITOR} render={props => <Page pageKey={Pages.CMMN_EDITOR} {...props} />} />
+            <Route path={Urls.DMN_EDITOR} render={props => <Page pageKey={Pages.DMN_EDITOR} {...props} />} />
+            <Route path={Urls.CAMEL_DSL_EDITOR} render={props => <Page pageKey={Pages.CAMEL_DSL_EDITOR} {...props} />} />
             {/* --- TIMESHEETs start */}
-            <Route path={Urls.TIMESHEET} exact render={(props) => <Page pageKey={Pages.TIMESHEET_MY} {...props} />} />
-            <Route path={Urls.TIMESHEET_SUBORDINATES} render={(props) => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} />} />
-            <Route path={Urls.TIMESHEET_FOR_VERIFICATION} render={(props) => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} />} />
-            <Route path={Urls.TIMESHEET_DELEGATED} render={(props) => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} />} />
-            <Route path={Urls.TIMESHEET_IFRAME} exact render={(props) => <Page pageKey={Pages.TIMESHEET_MY} {...props} withoutFooter />} />
+            <Route path={Urls.TIMESHEET} exact render={props => <Page pageKey={Pages.TIMESHEET_MY} {...props} />} />
+            <Route path={Urls.TIMESHEET_SUBORDINATES} render={props => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} />} />
+            <Route path={Urls.TIMESHEET_FOR_VERIFICATION} render={props => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} />} />
+            <Route path={Urls.TIMESHEET_DELEGATED} render={props => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} />} />
+            <Route path={Urls.TIMESHEET_IFRAME} exact render={props => <Page pageKey={Pages.TIMESHEET_MY} {...props} withoutFooter />} />
             <Route
               path={Urls.TIMESHEET_IFRAME_SUBORDINATES}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_SUBORDINATES} {...props} withoutFooter />}
             />
             <Route
               path={Urls.TIMESHEET_IFRAME_FOR_VERIFICATION}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_VERIFICATION} {...props} withoutFooter />}
             />
             <Route
               path={Urls.TIMESHEET_IFRAME_DELEGATED}
-              render={(props) => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} withoutFooter />}
+              render={props => <Page pageKey={Pages.TIMESHEET_DELEGATED} {...props} withoutFooter />}
             />
-            <Route path={Urls.ORGSTRUCTURE} render={(props) => <Page pageKey={Pages.ORGSTRUCTURE} {...props} withoutFooter />} />
+            <Route path={Urls.ORGSTRUCTURE} render={props => <Page pageKey={Pages.ORGSTRUCTURE} {...props} withoutFooter />} />
             {/* --- TIMESHEETs end */}
 
             {/* temporary routes */}
-            <Route path="/v2/debug/formio-develop" render={(props) => <Page pageKey={Pages.DEBUG_FORMIO} {...props} />} />
-            <Route path="/v2/debug/tree" render={(props) => <Page pageKey={Pages.DEBUG_TREE} {...props} />} />
+            <Route path="/v2/debug/formio-develop" render={props => <Page pageKey={Pages.DEBUG_FORMIO} {...props} />} />
+            <Route path="/v2/debug/tree" render={props => <Page pageKey={Pages.DEBUG_TREE} {...props} />} />
             {this.renderRedirectOldRoots()}
             <Redirect to={this.#homePageLink} />
           </Switch>
@@ -468,7 +468,7 @@ class App extends Component {
 
     const appClassNames = classNames('app-container new', { mobile: isMobile });
     const basePageClassNames = classNames('app-content ecos-base-page ecos-base-page__new', {
-      'ecos-base-page_headless': this.isOnlyContent,
+      'ecos-base-page_headless': this.isOnlyContent
     });
 
     if (isInitFailure) {
@@ -477,7 +477,7 @@ class App extends Component {
           {this.renderReduxModal()}
 
           <div className="ecos-sticky-wrapper app-error">
-            <Server width={400} height={250}/>
+            <Server width={400} height={250} />
 
             <h2>{t('server.connection.error.title')}</h2>
             <p>{t('server.connection.error.message')}</p>
@@ -500,6 +500,7 @@ class App extends Component {
               <div className="ecos-main-area">{this.renderTabs()}</div>
             </div>
           </div>
+          {isMobile && <div className="app-bottom-edge" aria-hidden="true" />}
           <NotificationContainer />
           <PopupContainer />
           <MenuSettingsController />
@@ -514,7 +515,7 @@ class App extends Component {
   }
 }
 
-const mapStateToProps = (state) => {
+const mapStateToProps = state => {
   const defaultWorkspace = get(state, ['workspaces', 'defaultWorkspace']);
   const workspaceId = getWorkspaceId(defaultWorkspace);
 
@@ -531,20 +532,20 @@ const mapStateToProps = (state) => {
     tabs: get(state, 'pageTabs.tabs', []),
     menuType: get(state, ['menu', 'type']),
     isAuthenticated: get(state, ['user', 'isAuthenticated']),
-    defaultWorkspace,
+    defaultWorkspace
   };
 };
 
-const mapDispatchToProps = (dispatch) => ({
+const mapDispatchToProps = dispatch => ({
   initAppSettings: () => dispatch(initAppSettings()),
 
   goToDefaultFromBlockedWs: () => dispatch(goToDefaultFromBlockedWs()),
   updateUIWorkspace: () => dispatch(updateUIWorkspace()),
   joinToWorkspace: ({ wsId }) => dispatch(joinToWorkspace({ wsId })),
-  setTab: (params) => dispatch(setTab(params)),
-  addTab: (params) => dispatch(addTab(params)),
-  updateTab: (params) => dispatch(updateTab(params)),
-  replace: (url) => dispatch(replace(url)),
+  setTab: params => dispatch(setTab(params)),
+  addTab: params => dispatch(addTab(params)),
+  updateTab: params => dispatch(updateTab(params)),
+  replace: url => dispatch(replace(url))
 });
 
 export default withRouter(connect(mapStateToProps, mapDispatchToProps)(App));

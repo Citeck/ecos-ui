@@ -122,12 +122,18 @@ export default class ServerGroupAction extends ActionsExecutor {
     groupAction.type = 'filtered';
     groupAction = await showFormIfRequired(groupAction);
 
+    if (!groupAction) {
+      return false;
+    }
+
     const notify = notifyStart('', 0);
-    const result = await executeAction({ groupAction, query, excludedRecords });
+    try {
+      const result = await executeAction({ groupAction, query, excludedRecords });
 
-    removeNotify(notify);
-
-    return result || false;
+      return result || false;
+    } finally {
+      removeNotify(notify);
+    }
   }
 
   isActionConfigCheckingRequired(action) {

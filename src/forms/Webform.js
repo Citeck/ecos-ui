@@ -8,6 +8,7 @@ import { getCurrentLocale } from '../helpers/export/util';
 
 import Formio from './Formio';
 import { buildErrorsMessage, getTabsComponents, TAB_ERRORS_CLASS } from './components/override/tabs/tabErrors';
+import { refreshEmptyRequired } from './emptyRequired';
 import { collectInlineErrors, createInlineError, getErrorBindings, reconcileErrors, sameBoundError, toErrorArray } from './reconcileErrors';
 import { findUploadDocsService } from './utils';
 
@@ -309,7 +310,11 @@ Webform.prototype.onChange = function (flags, changed) {
     }
   }
 
-  return originalOnChange.call(this, flags, changed);
+  const result = originalOnChange.call(this, flags, changed);
+
+  refreshEmptyRequired(this);
+
+  return result;
 };
 
 Webform.prototype.destroy = function (...args) {

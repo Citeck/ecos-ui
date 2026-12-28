@@ -451,6 +451,8 @@ export default class SelectJournalComponent extends BaseReactComponent {
   }
 
   onChangeValue = (value, selected = [], flags = {}) => {
+    this._isWindowAutoOpened = false;
+
     this.onReactValueChanged(value, {
       noUpdateEvent: this._isInlineEditingMode,
       ...flags
@@ -458,6 +460,23 @@ export default class SelectJournalComponent extends BaseReactComponent {
 
     !_.get(this.root, 'options.saveDraft') && this.checkValidity(this.dataValue);
   };
+
+  // Any dismissal of the select window. The one opened together with an empty field takes the edit
+  // mode with it; a window opened by the user only closes.
+  onCancelSelection = () => {
+    if (this._isWindowAutoOpened) {
+      this._isWindowAutoOpened = false;
+      this.cancelInlineEdit();
+    }
+  };
+
+  canAutoOpenWindow({ journalId, disabled }) {
+    const { enableCreateButton, hideCreateButton } = this.component;
+    // Records are created from the menu of the field itself, which the window would cover
+    const isCreatedFromField = enableCreateButton && hideCreateButton;
+
+    return !disabled && !isCreatedFromField && !!journalId && !journalId.match(TEMPLATE_REGEX);
+  }
 
   async getJournalId(journalId) {
     const key = this.getAttributeToEdit();
@@ -536,6 +555,7 @@ export default class SelectJournalComponent extends BaseReactComponent {
         defaultValue: this.dataValue,
         journalId,
         onChange: this.onChangeValue,
+        onCancel: this.onCancelSelection,
         queryData,
         hideCreateButton: isInlineEditDisabled || component.hideCreateButton,
         hideEditRowButton: isInlineEditDisabled || component.hideEditRowButton,
@@ -563,6 +583,19 @@ export default class SelectJournalComponent extends BaseReactComponent {
 
       if (this.customPredicateValue) {
         reactComponentProps.initCustomPredicate = this.customPredicateValue;
+      }
+
+      // The props are resolved by requests: an answer to the view mode render may come after the
+      // pencil click, so two answers may belong to the same window
+      if (this.takeOpenOnEdit() && this.canAutoOpenWindow(reactComponentProps)) {
+        this._autoOpenReact = this.react;
+        this._isWindowAutoOpened = true;
+      } else if (this._autoOpenReact !== this.react) {
+        this._isWindowAutoOpened = false;
+      }
+
+      if (this._autoOpenReact === this.react) {
+        reactComponentProps.isSelectModalOpen = true;
       }
 
       this.workspaceIdValue = reactComponentProps.workspaceId;

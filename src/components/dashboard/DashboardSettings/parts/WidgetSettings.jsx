@@ -7,7 +7,8 @@ import isEmpty from 'lodash/isEmpty';
 import isEqual from 'lodash/isEqual';
 import merge from 'lodash/merge';
 import set from 'lodash/set';
-import React, { Suspense, useState, useEffect } from 'react';
+import unset from 'lodash/unset';
+import React, { Suspense, useState, useEffect, useMemo } from 'react';
 
 import Filters from '@/components/journals/Filters/Filters';
 import { InfoText, Loader } from '@/components/common';
@@ -26,6 +27,7 @@ const Labels = {
   JOURNAL_TYPE_GOTO: 'widget-settings.go-journal-types',
   DISPLAY_CONDITION_TITLE: 'widget-settings.display-condition',
   DISPLAY_CONDITION_NO_ATTR: 'widget-settings.dc-no-attributes',
+  DISPLAY_CONDITION_NOT_EDITABLE: 'widget-settings.dc-not-editable',
   DISPLAY_CONDITION_NO_RULES: 'widget-settings.dc-no-rules',
   COLLAPSED_BY_DEFAULT_LABEL: 'widget-settings.collapsed-by-default',
   COLLAPSED_BY_DEFAULT_INFO: 'widget-settings.collapsed-by-default-info',
@@ -49,7 +51,7 @@ export const openWidgetSettings = props => {
 let loadedWidgetSettings = {};
 
 const SettingsBody = props => {
-  const { widget, executors, modelAttributes, hideModal } = props;
+  const { widget, executors, modelAttributes, hideModal, typeRef } = props;
 
   const propertiesOptions = get(widget, 'props.view.options', []);
   const _columns = DisplayElementService.getModelAttributesLikeColumns(modelAttributes);
@@ -57,9 +59,13 @@ const SettingsBody = props => {
 
   const predicate = get(widget, 'props.config.widgetDisplayCondition');
   const [_predicate, setPredicate] = useState(predicate || defaultPredicate);
+  const groups = useMemo(() => DisplayElementService.getConditionGroups(_predicate, _columns), [_predicate, modelAttributes]);
   const [individualSettings, setIndividualSettings] = useState(get(widget, ['props', 'config', CONFIG_VERSION], {}));
   const [collapsed, setCollapsed] = useState(get(widget, 'props.config.collapsed'));
   const [formMode, setFormMode] = useState(get(widget, 'props.config.formMode', get(widget, 'props.view.default')));
+
+  // Settings that live in the root of `config` and not under CONFIG_VERSION, e.g. the form of `properties`.
+  const [rootSettings, setRootSettings] = useState({});
 
   const onGoJournal = () => {
     DialogManager.hideAllDialogs();
@@ -72,13 +78,20 @@ const SettingsBody = props => {
     const updWidget = cloneDeep(widget);
 
     if (!isEqual(predicate, _predicate) && !isEqual(_predicate, defaultPredicate)) {
-      set(updWidget, 'props.config.widgetDisplayCondition', _predicate);
+      const condition = DisplayElementService.getCleanCondition(_predicate, _columns);
+
+      if (condition) {
+        set(updWidget, 'props.config.widgetDisplayCondition', condition);
+      } else {
+        unset(updWidget, 'props.config.widgetDisplayCondition');
+      }
     }
 
     set(updWidget, ['props', 'config', CONFIG_VERSION], merge(get(updWidget, ['props', 'config', CONFIG_VERSION]), individualSettings));
     set(updWidget, 'props.config.version', CONFIG_VERSION);
     set(updWidget, 'props.config.collapsed', collapsed);
     set(updWidget, 'props.config.formMode', formMode);
+    Object.assign(updWidget.props.config, rootSettings);
 
     executors.edit(updWidget);
     hideModal();
@@ -130,9 +143,10 @@ const SettingsBody = props => {
         </IcoBtn>
       </div>
       {isEmpty(props.modelAttributes) && <InfoText noIndents text={t(Labels.DISPLAY_CONDITION_NO_ATTR)} />}
-      {!isEmpty(props.modelAttributes) && (
+      {!isEmpty(props.modelAttributes) && !groups && <InfoText noIndents text={t(Labels.DISPLAY_CONDITION_NOT_EDITABLE)} />}
+      {!isEmpty(props.modelAttributes) && groups && (
         <Filters
-          predicate={_predicate}
+          groups={groups}
           columns={_columns}
           sourceId={SourcesId.TYPE}
           className="ecos-ds-widget-settings__filter"
@@ -143,7 +157,13 @@ const SettingsBody = props => {
 
       <Suspense fallback={<Loader type="points" />}>
         <div className="mt-3">
-          <IndividualWidgetSettings widget={individualSettings} onChange={setIndividualSettings} />
+          <IndividualWidgetSettings
+            widget={individualSettings}
+            onChange={setIndividualSettings}
+            typeRef={typeRef}
+            config={{ ...get(widget, 'props.config'), ...rootSettings }}
+            onChangeConfig={changes => setRootSettings(prev => ({ ...prev, ...changes }))}
+          />
         </div>
       </Suspense>
 

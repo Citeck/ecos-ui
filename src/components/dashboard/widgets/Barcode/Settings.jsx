@@ -24,6 +24,7 @@ const Labels = {
   BTN_GENERATE_NEW: 'barcode-widget.btn.generate-new',
   DISPLAY_CONDITION_TITLE: 'widget-settings.display-condition.element-title',
   DISPLAY_CONDITION_NO_ATTR: 'widget-settings.dc-no-attributes',
+  DISPLAY_CONDITION_NOT_EDITABLE: 'widget-settings.dc-not-editable',
   DISPLAY_CONDITION_NO_RULES: 'widget-settings.dc-no-rules',
   CODE_TYPE: 'barcode-widget.settings.code-type.label',
   PRINT_SET: 'barcode-widget.settings.print-settings.label',
@@ -147,7 +148,18 @@ class Settings extends Component {
     }
   };
 
+  /** A condition the editor cannot show is not touched. */
+  getConditionToSave() {
+    const { dcGenerateNew } = this.state;
+    const { columns } = this;
+
+    return DisplayElementService.getConditionGroups(dcGenerateNew, columns)
+      ? DisplayElementService.getCleanCondition(dcGenerateNew, columns)
+      : dcGenerateNew;
+  }
+
   handleSave = () => {
+    const btnGenerateNew = this.getConditionToSave();
     const { onSave, isLegacy } = this.props;
 
     if (!isLegacy) {
@@ -158,12 +170,12 @@ class Settings extends Component {
       for (const key of ['scalePercent', 'offsetLeftMm', 'offsetTopMm']) {
         settings[key] = parsePrintNumber(settings[key]);
       }
-      onSave(settings, { btnGenerateNew: this.state.dcGenerateNew });
+      onSave(settings, { btnGenerateNew });
       return;
     }
 
     if (typeof onSave === 'function') {
-      const { type, scale, top, left, right, bottom, dcGenerateNew } = this.state;
+      const { type, scale, top, left, right, bottom } = this.state;
 
       onSave(
         {
@@ -175,7 +187,7 @@ class Settings extends Component {
           type: get(type, 'value', '')
         },
         {
-          btnGenerateNew: dcGenerateNew
+          btnGenerateNew
         }
       );
     }
@@ -308,6 +320,7 @@ class Settings extends Component {
   render() {
     const { allowedTypes, modelAttributes } = this.props;
     const { type, dcGenerateNew } = this.state;
+    const conditionGroups = DisplayElementService.getConditionGroups(dcGenerateNew, this.columns);
 
     return (
       <div className="ecos-barcode-settings">
@@ -327,9 +340,10 @@ class Settings extends Component {
             {t(Labels.DISPLAY_CONDITION_TITLE, { title: t(Labels.BTN_GENERATE_NEW) })}
           </Label>
           {isEmpty(modelAttributes) && <InfoText noIndents text={t(Labels.DISPLAY_CONDITION_NO_ATTR)} />}
-          {!isEmpty(modelAttributes) && (
+          {!isEmpty(modelAttributes) && !conditionGroups && <InfoText noIndents text={t(Labels.DISPLAY_CONDITION_NOT_EDITABLE)} />}
+          {!isEmpty(modelAttributes) && conditionGroups && (
             <Filters
-              predicate={dcGenerateNew}
+              groups={conditionGroups}
               columns={this.columns}
               sourceId={SourcesId.TYPE}
               textEmpty={t(Labels.DISPLAY_CONDITION_NO_RULES)}

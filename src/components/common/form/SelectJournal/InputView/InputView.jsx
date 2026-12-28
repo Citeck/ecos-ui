@@ -16,6 +16,7 @@ import { Labels } from '@/components/common/form/SelectJournal/constants';
 
 import DebugFormAction from '@/components/core/Records/actions/handler/executor/DebugFormAction';
 import RecordActions from '@/components/core/Records/actions/recordActions';
+import { isErrorNotified, isSilentActionError } from '@/components/core/Records/actions/util/errorUtils';
 import { getFormattedLink, getFormatter } from '@/components/common/form/SelectJournal/helpers';
 import ChevronRight from '@/components/common/icons/ChevronRight';
 import Close from '@/components/common/icons/Close';
@@ -154,7 +155,9 @@ class InputView extends Component {
     } catch (e) {
       console.error(`Exception while execForRecord. RecordRef: ${recordRef}, Action: ${action}`, e);
 
-      NotificationManager.error(t('journals.formatter.action.execution-error'));
+      if (!isErrorNotified(e) && !isSilentActionError(e)) {
+        NotificationManager.error(t('journals.formatter.action.execution-error'));
+      }
     }
   };
 

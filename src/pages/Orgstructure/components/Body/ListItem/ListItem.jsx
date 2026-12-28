@@ -2,7 +2,6 @@ import { SourcesId } from '@citeck/constants';
 import Records from '@citeck/records-core';
 import classNames from 'classnames';
 import get from 'lodash/get';
-import isFunction from 'lodash/isFunction';
 import noop from 'lodash/noop';
 import PropTypes from 'prop-types';
 import React, { useContext, useState, useEffect, useCallback, useMemo, Suspense } from 'react';
@@ -15,14 +14,13 @@ import CollapseArrow from './CollapseArrow';
 import GroupIcon from './GroupIcon';
 import InternalList from './InternalList';
 
-import { getDashboardConfig, setLoading } from '@/actions/dashboard';
-import { setSelectedPerson } from '@/actions/orgstructure';
+import { getDashboardConfig } from '@/actions/dashboard';
 import FormManager from '@/components/forms/EcosForm/FormManager';
 import { EcosModal, Loader } from '@/components/common';
 import { OrgstructContext } from '@/components/common/Orgstruct/OrgstructContext';
 import { ROOT_GROUP_NAME } from '@/components/common/Orgstruct/constants';
 import { handleResponse } from '@/components/common/form/SelectOrgstruct/helpers';
-import { updateCurrentUrl } from '@/helpers/urls';
+import { getSearchParams, updateCurrentUrl } from '@/helpers/urls';
 import { t } from '@/helpers/util';
 import { NotificationManager } from '@/services/notifications';
 
@@ -66,7 +64,7 @@ const FORM_CONFIG = {
   }
 };
 
-const ListItem = ({ item, tabId, toggleToFirstTab, dispatch, path, onManualRefresh }) => {
+const ListItem = ({ item, tabId, dispatch, path, onManualRefresh }) => {
   const {
     onToggleCollapse,
     getItemsByParent,
@@ -254,12 +252,14 @@ const ListItem = ({ item, tabId, toggleToFirstTab, dispatch, path, onManualRefre
   const selectPerson = useCallback(e => {
     e.stopPropagation();
 
-    dispatch(setSelectedPerson({ recordRef: item.id, key: tabId }));
-    dispatch(setLoading({ status: true, key: tabId }));
-    dispatch(getDashboardConfig({ recordRef: item.id, key: tabId }));
+    if (get(getSearchParams(), 'recordRef') === item.id) {
+      // The address stays the same, so the page would not notice the click: load the profile again
+      dispatch(getDashboardConfig({ recordRef: item.id, key: tabId }));
+      return;
+    }
 
-    updateCurrentUrl({ recordRef: item.id });
-    isFunction(toggleToFirstTab) && toggleToFirstTab();
+    // The page follows its address: it picks the person and loads their dashboard, which opens on its first tab
+    updateCurrentUrl({ recordRef: item.id, activeTab: undefined, activeLayoutId: undefined });
   }, []);
 
   const canEdit = useMemo(() => get(item, 'attributes.canEdit', false), []);
@@ -349,13 +349,7 @@ const ListItem = ({ item, tabId, toggleToFirstTab, dispatch, path, onManualRefre
                   </div>
                 ) : (
                   <Suspense fallback={<Loader type="points" />}>
-                    <ListItem
-                      item={childItem}
-                      dispatch={dispatch}
-                      tabId={tabId}
-                      toggleToFirstTab={toggleToFirstTab}
-                      onManualRefresh={onClickLabel}
-                    />
+                    <ListItem item={childItem} dispatch={dispatch} tabId={tabId} onManualRefresh={onClickLabel} />
                   </Suspense>
                 )}
               </div>
@@ -389,8 +383,4 @@ ListItem.propTypes = {
   nestingLevel: PropTypes.number
 };
 
-const mapStateToProps = state => ({
-  selectedPerson: get(state, 'orgstructure.id', '')
-});
-
-export default connect(mapStateToProps)(React.memo(ListItem));
+export default connect()(React.memo(ListItem));

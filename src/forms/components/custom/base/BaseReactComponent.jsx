@@ -238,7 +238,11 @@ export default class BaseReactComponent extends BaseComponent {
       let props = this.getInitialReactProps();
 
       if (props.then) {
-        props.then(doRender);
+        const destroyGeneration = this._destroyGeneration;
+
+        // The answer may come after the form has been closed: rendered then, it would mount the
+        // component again, with nobody left to unmount it
+        props.then(resolvedProps => destroyGeneration === this._destroyGeneration && doRender(resolvedProps));
       } else {
         doRender(props);
       }

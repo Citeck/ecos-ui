@@ -47,7 +47,7 @@ export default class SelectedWidget extends React.Component {
   }
 
   render() {
-    const { widget, positionAdjustment, indexWidget, modelAttributes, executors } = this.props;
+    const { widget, positionAdjustment, indexWidget, modelAttributes, executors, typeRef } = this.props;
     const { isForceUpdate, isHidden } = this.state;
 
     if (isHidden) {
@@ -65,7 +65,9 @@ export default class SelectedWidget extends React.Component {
           classNameActions="ecos-dashboard-settings__widgets-actions"
           title={this.label}
           getPositionAdjustment={positionAdjustment}
-          actionsComponent={<WidgetActions widget={this.widgetData} executors={executors} modelAttributes={modelAttributes} />}
+          actionsComponent={
+            <WidgetActions widget={this.widgetData} executors={executors} modelAttributes={modelAttributes} typeRef={typeRef} />
+          }
         />
       )
     );

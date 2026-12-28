@@ -9,6 +9,8 @@ import throttle from 'lodash/throttle';
 import { t } from '../../../../helpers/export/util';
 import { animateScrollTo, getMLValue } from '../../../../helpers/util';
 
+import { hasEmptyRequired } from '../../../emptyRequired';
+
 import { buildErrorsMessage, TAB_ERROR_ICON_CLASS, TAB_ERRORS_CLASS, TAB_INVALID_CLASS } from './tabErrors';
 
 const SCROLLABLE_CLASS = 'formio-component-tabs_scrollable';
@@ -649,10 +651,14 @@ export default class TabsComponent extends NestedComponent {
     // The marker is computed from the components themselves rather than from the errors passed in:
     // that keeps a tab holding nested tabs marked even though the inner tabs component claimed the
     // error list, and lets the marker react to editing when no list is shown yet.
-    const invalidTabs = this._getTabsWithComponentErrors();
+    const invalidTabs = this._getTabsWith(component => !!(component.errors || []).length);
     errorsByTab.forEach((_tabErrors, index) => invalidTabs.add(index));
 
-    this._renderTabErrors(errorsByTab, invalidTabs, withLists);
+    // A required field that is still to be filled marks its tab too, but it is not an error: a failed submit must not
+    // take the user to such a tab, nor keep them on it (COREDEV-603).
+    const markedTabs = new Set([...invalidTabs, ...this._getTabsWith(hasEmptyRequired)]);
+
+    this._renderTabErrors(errorsByTab, markedTabs, withLists);
     this._invalidTabs = invalidTabs;
 
     return remaining;
@@ -719,11 +725,12 @@ export default class TabsComponent extends NestedComponent {
   }
 
   /**
-   * Tabs of this component that currently hold at least one invalid field, at any nesting depth.
+   * Tabs of this component holding, at any nesting depth, a component the predicate is true for.
    *
+   * @param {Function} predicate
    * @returns {Set<number>}
    */
-  _getTabsWithComponentErrors() {
+  _getTabsWith(predicate) {
     const result = new Set();
 
     this.getComponents().forEach(component => {
@@ -733,7 +740,7 @@ export default class TabsComponent extends NestedComponent {
         return;
       }
 
-      if ((component.errors || []).length) {
+      if (predicate(component)) {
         result.add(tabIndex);
       }
     });
@@ -828,13 +835,13 @@ export default class TabsComponent extends NestedComponent {
     return -1;
   }
 
-  _renderTabErrors(errorsByTab, invalidTabs, withLists) {
+  _renderTabErrors(errorsByTab, markedTabs, withLists) {
     this._tabErrorAlerts = this._tabErrorAlerts || {};
 
     this.tabs.forEach((tabPanel, index) => {
       const tabItem = this.tabLinks[index];
       const tabLink = tabItem && tabItem.tabLink;
-      const isInvalid = invalidTabs.has(index);
+      const isInvalid = markedTabs.has(index);
 
       if (tabItem) {
         if (isInvalid) {

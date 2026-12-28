@@ -8,7 +8,7 @@ import { t } from '@/helpers/util';
 
 import './Body.scss';
 
-const Body = ({ currentTab, tabId, toggleToFirstTab, tabItems, isSearching = false }) => {
+const Body = ({ currentTab, tabId, tabItems, isSearching = false }) => {
   const children = tabItems[currentTab];
 
   const renderView = props => {
@@ -21,7 +21,7 @@ const Body = ({ currentTab, tabId, toggleToFirstTab, tabItems, isSearching = fal
         <div className="select-orgstruct__list-wrapper">
           {isSearching && <Loader blur />}
           {!children.length && !isSearching && <InfoText text={t('select-orgstruct.empty-list')} />}
-          <List items={children} tabId={tabId} toggleToFirstTab={toggleToFirstTab} />
+          <List items={children} tabId={tabId} />
         </div>
       </Scrollbars>
     </div>

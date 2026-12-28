@@ -66,7 +66,8 @@ class DocStatusDashlet extends BaseWidget {
         actionDrag={isMobile}
         onResize={this.onResize}
         onToggleCollapse={this.handleToggleContent}
-        isCollapsed={this.isCollapsed}
+        // Without the header there is nothing to expand the widget with
+        isCollapsed={!isBig && this.isCollapsed}
         noHeader={isBig}
         setRef={this.setDashletRef}
       >

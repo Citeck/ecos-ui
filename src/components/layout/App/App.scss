@@ -110,3 +110,22 @@
     }
   }
 }
+
+// Safari on iOS paints the area under its bottom toolbar in the colour of the block fixed to the bottom of
+// the window, and without one in the page's colour, which is the header's: a blue bar under every page.
+// Checked on iOS 27: a pseudo-element, a height of 4px or a place behind the content are not taken into
+// account; a block that goes past the edge is, and only 4px of it are on the page.
+.app-bottom-edge {
+  display: none;
+
+  @supports (-webkit-touch-callout: none) {
+    display: block;
+    position: fixed;
+    right: 0;
+    bottom: -8px;
+    left: 0;
+    height: 12px;
+    background-color: $color-white;
+    pointer-events: none;
+  }
+}

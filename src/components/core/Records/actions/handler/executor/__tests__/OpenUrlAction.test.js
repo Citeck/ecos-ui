@@ -1,5 +1,6 @@
 import Records from '@citeck/records-core';
 
+import { t } from '@/helpers/util';
 import PageService from '@/services/PageService';
 import actionsRegistry from '../../../actionsRegistry';
 import '../../../index';
@@ -48,10 +49,15 @@ afterEach(() => {
 describe('Open Url Action', () => {
   describe('Method execForRecord', () => {
     it('URL not passed', async () => {
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+
       try {
-        await execEvaluate();
-      } catch (e) {
-        expect(e.message).toEqual(`URL is a mandatory parameter! Record: ${SIMPLE_RECORD_ID} Action: ${SIMPLE_ACTION_ID}`);
+        await expect(execEvaluate()).rejects.toThrow(t('record-action.open-url.error.missing-url'));
+        expect(consoleErrorSpy).toHaveBeenCalledWith(
+          `URL is a mandatory parameter! Record: ${SIMPLE_RECORD_ID} Action: ${SIMPLE_ACTION_ID}`
+        );
+      } finally {
+        consoleErrorSpy.mockRestore();
       }
     });
 

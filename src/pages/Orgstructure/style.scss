@@ -88,6 +88,8 @@
     }
 
     &-empty-widgets {
+      // Holds the loader, which is positioned absolutely, off the tree
+      position: relative;
       display: flex;
       justify-content: center;
       align-items: center;

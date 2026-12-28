@@ -51,7 +51,9 @@ export default class DataGridComponent extends FormIODataGridComponent {
       }, {});
     }
 
-    return { [component.key]: component.defaultValue || component.emptyValue };
+    component._blankValue = component.defaultValue || component.emptyValue;
+
+    return { [component.key]: component._blankValue };
   };
 
   restoreComponentsContext() {
@@ -80,6 +82,35 @@ export default class DataGridComponent extends FormIODataGridComponent {
 
   getNotEmptyValue() {
     return (super.getValue() || []).filter(row => !this.isEmptyRow(row));
+  }
+
+  /**
+   * `checkValidity` lets a grid through while its rows hold nothing but the defaults. This is the same comparison without
+   * running the scripts of the defaults, which may change the data (COREDEV-603). Until the validation has run such a
+   * script itself, its column is taken for untouched.
+   */
+  hasOnlyBlankRows() {
+    const values = this.dataValue || [];
+    const getBlankValues = (component, data) => {
+      if (Array.isArray(component.components)) {
+        return component.components
+          .filter(child => child.type !== 'hidden')
+          .reduce((result, child) => ({ ...result, ...getBlankValues(child, data) }), {});
+      }
+
+      // the default date of a calendar may be an expression too, `moment()` for one
+      if (get(component, 'component.customDefaultValue') || get(component, 'component.defaultDate')) {
+        return '_blankValue' in component ? { [component.key]: component._blankValue } : pick(data, component.key);
+      }
+
+      return { [component.key]: component.defaultValue || component.emptyValue };
+    };
+
+    const blankRows = (this.rows || []).map((row, index) =>
+      Object.values(row).reduce((result, component) => ({ ...result, ...getBlankValues(component, values[index]) }), {})
+    );
+
+    return isEqual(values, blankRows);
   }
 
   checkValidity(data, dirty, rowData) {

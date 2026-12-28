@@ -34,12 +34,18 @@ const ChatInput = ({
   onFileUpload,
   selectedAgent
 }) => {
-  // Auto-resize textarea
+  // Auto-resize textarea. The window's resize matters too: turning a phone re-wraps the draft.
   useEffect(() => {
-    if (textareaRef?.current) {
-      textareaRef.current.style.height = 'auto';
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-    }
+    const fitHeight = () => {
+      if (textareaRef?.current) {
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
+      }
+    };
+
+    fitHeight();
+    window.addEventListener('resize', fitHeight);
+    return () => window.removeEventListener('resize', fitHeight);
   }, [message, textareaRef]);
 
   // The contextual tab always talks about the record at hand. On the universal tab the wording follows

@@ -122,6 +122,7 @@ export default class Components {
     },
     [ComponentKeys.PROPERTIES]: {
       load: () => lazy(() => import('./Properties')),
+      settings: () => lazy(() => import('./Properties/WidgetSettings')),
       label: 'dashboard-settings.widget.properties',
       supportedDashboardTypes: [DashboardTypes.CASE_DETAILS, DashboardTypes.PROFILE],
       props: {

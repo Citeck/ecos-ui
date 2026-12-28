@@ -1,7 +1,10 @@
 import { act, fireEvent, render } from '@testing-library/react';
+import path from 'path';
 import React from 'react';
 
 import TreeNode, { type TreeNode as TreeNodeType } from '../TreeNode';
+
+import { cascade, compileScss } from '@/testUtils/cssCascade';
 
 jest.mock('@citeck/records-core', () => ({
   __esModule: true,
@@ -174,5 +177,14 @@ describe('TreeNode sibling order', () => {
     const rendered = Array.from(document.querySelectorAll('[id^="tree-node-label-"]')).map(element => element.textContent);
 
     expect(rendered).toEqual(['Root', 'Step 1. Introduction', 'Part 2. Installation', 'Chapter 3. Configuration', 'Appendix 4. Links']);
+  });
+});
+
+describe('TreeNode label column', () => {
+  it('does not let a long label squeeze the empty place of the chevron', () => {
+    const css = compileScss(path.resolve(__dirname, '../style.scss'));
+    renderNode(makeNode('leaf-id', 'A long category name that does not fit into the panel'));
+
+    expect(cascade(document.querySelector('.tree-summary_btn--empty'), [css], 'flex-shrink')).toBe('0');
   });
 });

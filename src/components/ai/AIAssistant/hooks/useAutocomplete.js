@@ -3,6 +3,8 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import additionalContextService from '../AdditionalContextService';
 import { isSameRecordRef } from '../utils';
 
+import { getVisibleArea } from './useChatViewport';
+
 import { ADDITIONAL_CONTEXT_TYPES, AUTOCOMPLETE_QUERY_THRESHOLD } from '@/components/ai/AIAssistant/constants';
 import { t } from '@/helpers/export/util';
 
@@ -112,12 +114,16 @@ const useAutocomplete = (options = {}) => {
     // The list is anchored by its bottom edge just above the field, not by its top edge:
     // the input sits at the bottom of the panel, and the previous top-anchored formula with
     // its `window.innerHeight - 200` cap dropped the list right onto the field (D-405-4).
-    const spaceAbove = rect.top - AUTOCOMPLETE_GAP;
-    if (spaceAbove >= AUTOCOMPLETE_MIN_HEIGHT) {
+    // The room is what the on-screen keyboard leaves (COREDEV-3702): `innerHeight` includes the part
+    // under it, and the list flipped there was invisible.
+    const { visibleTop, visibleHeight } = getVisibleArea();
+    const spaceAbove = rect.top - visibleTop - AUTOCOMPLETE_GAP;
+    const spaceBelow = visibleTop + visibleHeight - rect.bottom - AUTOCOMPLETE_GAP;
+    if (spaceAbove >= Math.min(AUTOCOMPLETE_MIN_HEIGHT, spaceBelow)) {
       setAutocompletePosition({
         left,
         bottom: window.innerHeight - rect.top + AUTOCOMPLETE_GAP,
-        maxHeight: Math.min(spaceAbove, AUTOCOMPLETE_MAX_HEIGHT)
+        maxHeight: Math.max(0, Math.min(spaceAbove, AUTOCOMPLETE_MAX_HEIGHT))
       });
     } else {
       // Not enough room above the field. Cutting maxHeight cannot help here: the bottom
@@ -126,7 +132,7 @@ const useAutocomplete = (options = {}) => {
       setAutocompletePosition({
         left,
         top: rect.bottom + AUTOCOMPLETE_GAP,
-        maxHeight: Math.min(window.innerHeight - rect.bottom - AUTOCOMPLETE_GAP, AUTOCOMPLETE_MAX_HEIGHT)
+        maxHeight: Math.min(spaceBelow, AUTOCOMPLETE_MAX_HEIGHT)
       });
     }
   }, []);
@@ -139,11 +145,39 @@ const useAutocomplete = (options = {}) => {
   // effects run after the child's resize effect and see the final height (D-405-4).
   useEffect(() => {
     if (!showAutocomplete || !positionInputsRef.current) {
-      return;
+      return undefined;
     }
 
-    const { textareaElement, textBeforeCursor } = positionInputsRef.current;
-    measureAutocompletePosition(textareaElement, textBeforeCursor);
+    const measure = () => {
+      const { textareaElement, textBeforeCursor } = positionInputsRef.current || {};
+      // Turning a tablet switches the panel's layout and mounts a new field: there is nothing left to
+      // place the list against.
+      if (textareaElement?.isConnected === false) {
+        setShowAutocomplete(false);
+        return;
+      }
+      measureAutocompletePosition(textareaElement, textBeforeCursor);
+    };
+    // Turning the phone or opening its keyboard moves the field under an open list. The next frame:
+    // the panel itself follows the same events.
+    let frame = null;
+    const handleResize = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(measure);
+    };
+    const { visualViewport } = window;
+
+    measure();
+    window.addEventListener('resize', handleResize);
+    visualViewport?.addEventListener('resize', handleResize);
+    visualViewport?.addEventListener('scroll', handleResize);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', handleResize);
+      visualViewport?.removeEventListener('resize', handleResize);
+      visualViewport?.removeEventListener('scroll', handleResize);
+    };
   }, [showAutocomplete, autocompleteQuery, measureAutocompletePosition]);
 
   // Handle input change for autocomplete

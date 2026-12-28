@@ -94,26 +94,32 @@ export default class Export extends Component {
 
     this.#actionsDoing.set(item.id, true);
 
-    if (item.target) {
-      const { journalConfig, grid } = this.props;
-      const recordsQuery = await journalsService.getRecordsQuery(journalConfig, this.getJSettings());
-      const actionConfig = this.getActionConfig(item);
-      const action = recordActions.getActionInfo({ type: RecordsExportAction.ACTION_ID, config: actionConfig });
+    try {
+      if (item.target) {
+        const { journalConfig, grid } = this.props;
+        const recordsQuery = await journalsService.getRecordsQuery(journalConfig, this.getJSettings());
+        const actionConfig = this.getActionConfig(item);
+        const action = recordActions.getActionInfo({ type: RecordsExportAction.ACTION_ID, config: actionConfig });
 
-      this.textInput.current.value = JSON.stringify(recordsQuery.query);
+        if (this.textInput.current) {
+          this.textInput.current.value = JSON.stringify(recordsQuery.query);
+        }
 
-      const actionContext = {
-        journalColumns: get(grid, 'columns', []),
-        journalName: getTextByLocale(get(journalConfig, 'name')),
-        journalId: get(grid, 'journalId')
-      };
+        const actionContext = {
+          journalColumns: get(grid, 'columns', []),
+          journalName: getTextByLocale(get(journalConfig, 'name')),
+          journalId: get(grid, 'journalId')
+        };
 
-      await recordActions.execForQuery(recordsQuery, action, actionContext);
-    } else if (isFunction(item.click)) {
-      await item.click();
+        await recordActions.execForQuery(recordsQuery, action, actionContext);
+      } else if (isFunction(item.click)) {
+        await item.click();
+      }
+    } catch (e) {
+      console.error('[Export] Failed to export', e);
+    } finally {
+      this.#actionsDoing.delete(item.id);
     }
-
-    this.#actionsDoing.delete(item.id);
   };
 
   handleCopyUrl = async () => {

@@ -149,3 +149,10 @@ it('keeps the existing mobile header and collapse controls', () => {
   expect(screen.getByRole('button', { name: 'Mobile footer collapse' })).toBeVisible();
   expect(screen.getByText(shortStatus.name)).toBeVisible();
 });
+
+it('shows the status without the header even if the widget was collapsed: there is nothing to expand it with', () => {
+  render(<DocStatusDashlet id="doc-status" record={widgetProps.record} title="Статус" config={{ collapsed: true }} />);
+
+  expect(screen.queryByRole('banner')).not.toBeInTheDocument();
+  expect(screen.getByText(shortStatus.name)).toBeVisible();
+});

@@ -11,6 +11,7 @@ import isEmpty from 'lodash/isEmpty';
 import isEqual from 'lodash/isEqual';
 import isFunction from 'lodash/isFunction';
 import isString from 'lodash/isString';
+import pick from 'lodash/pick';
 import PropTypes from 'prop-types';
 import React from 'react';
 
@@ -25,6 +26,7 @@ import { FORM_MODE_EDIT, isNewRecordFormMode } from './constants';
 
 import { resolveRecordWorkspaceId } from '@/helpers/recordWorkspace';
 
+import { getEmptyRequiredMode, showEmptyRequired } from '@/forms/emptyRequired';
 import CustomEventEmitter from '@/forms/EventEmitter';
 import { getSearchParams } from '@/helpers/urls';
 import { getCurrentLocale, getMLValue, isMobileDevice, strSplice, t } from '@/helpers/util';
@@ -363,8 +365,6 @@ class EcosForm extends React.Component {
                 submission => {
                   if (options.formMode === FORM_MODE_EDIT && EcosFormUtils.isFormChangedByUser(submission)) {
                     isFunction(this.props.onFormChanged) && this.props.onFormChanged(submission, this.form);
-                  } else if (options.readOnly && options.viewAsHtml && options.showValidationInViewMode) {
-                    this._runViewModeValidation(this.form);
                   }
                 },
                 1000,
@@ -395,7 +395,7 @@ class EcosForm extends React.Component {
                 return;
               }
 
-              this._runViewModeValidation(form);
+              showEmptyRequired(form, getEmptyRequiredMode(options));
 
               isFunction(this.props.onReady) && this.props.onReady(form);
 
@@ -917,43 +917,22 @@ class EcosForm extends React.Component {
     });
 
     if (isEmpty(patchableKeys)) {
-      this._runViewModeValidation(this._form);
       return { changed: false, rebuilt: false, changedKeys: patchableKeys };
     }
 
     this._lastLoadedData = nextLoadedData;
     this._form.setValue({ data: patchData });
+    // The cancel of a field being edited must not bring the values just replaced back (COREDEV-873)
+    this._form.getAllComponents().forEach(component => {
+      isFunction(component.updateCachedData) && component.updateCachedData(pick(patchData, patchableKeys));
+    });
     // Only what the form does not already show: the re-read that follows an inline save brings
     // back the very value the user has just saved, and repainting the field over an identical
     // value is a visible teardown of the fresh render for nothing.
     // Cause: https://citeck.atlassian.net/browse/COREDEV-427
     redrawComponents(this._form, redrawKeys);
-    this._runViewModeValidation(this._form);
 
     return { changed: true, rebuilt: false, changedKeys: patchableKeys };
-  }
-
-  _runViewModeValidation(form) {
-    const formOptions = get(form, 'options') || this.props.options || {};
-
-    if (!form || !formOptions.readOnly || !formOptions.viewAsHtml || !formOptions.showValidationInViewMode) {
-      return;
-    }
-
-    if (!isFunction(form.checkValidity)) {
-      return;
-    }
-
-    const hasActiveInlineEditor =
-      isFunction(form.getAllComponents) && form.getAllComponents().some(component => component && component._isInlineEditingMode);
-
-    if (hasActiveInlineEditor) {
-      return;
-    }
-
-    const data = get(form, 'submission.data') || form.data;
-
-    form.checkValidity(data, true);
   }
 
   toggleContainerHeight(toSave = false) {

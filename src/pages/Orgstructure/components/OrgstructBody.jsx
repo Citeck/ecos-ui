@@ -10,7 +10,7 @@ import Body from './Body';
 
 import './style.scss';
 
-const OrgstructBody = ({ tabId, toggleToFirstTab }) => {
+const OrgstructBody = ({ tabId }) => {
   const context = useContext(OrgstructContext);
 
   const {
@@ -29,7 +29,7 @@ const OrgstructBody = ({ tabId, toggleToFirstTab }) => {
 
   return (
     <div className={'orgstructure-page__body__container'}>
-      <Body currentTab={currentTab} tabId={tabId} tabItems={tabItems} toggleToFirstTab={toggleToFirstTab} isSearching={isSearching} />
+      <Body currentTab={currentTab} tabId={tabId} tabItems={tabItems} isSearching={isSearching} />
 
       <Pagination
         page={pagination.page}

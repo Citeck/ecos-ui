@@ -121,7 +121,7 @@ function* doGetDashboardRequest({ api }, { payload }) {
 
     const result = yield call(api.dashboard.getDashboardByOneOf, { dashboardId, recordRef: getRefWithAlfrescoPrefix(recordRef) });
 
-    const modelAttributes = yield call(api.dashboard.getModelAttributes, get(result, 'key'));
+    const modelAttributes = yield call(api.dashboard.getModelAttributes, get(result, 'modelTypeRef'));
     const webKeyInfo = DashboardConverter.getKeyInfoDashboardForWeb(result);
     const webConfigs = yield _parseConfig({ api }, { config: get(result, 'config'), recordRef });
     const isReset = yield select(selectResetStatus);

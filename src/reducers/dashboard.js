@@ -13,7 +13,6 @@ import {
   setRequestResultDashboard,
   setWarningMessage
 } from '../actions/dashboard';
-import { setUserData } from '../actions/user';
 
 const initialState = {
   isLoading: false,
@@ -59,7 +58,8 @@ export default handleActions(
         [payload.key]: {
           ...ownState,
           reset: false,
-          isLoading: true
+          isLoading: true,
+          warningMessage: ''
         }
       };
     },
@@ -185,12 +185,6 @@ export default handleActions(
           warningMessage: payload.message
         }
       };
-    },
-
-    [setUserData]: (state, { payload }) => {
-      const key = payload.stateId.split(']-')[0].replace('[', '');
-
-      return { ...state, [key]: { ...state[key], isLoading: false } };
     }
   },
   {}

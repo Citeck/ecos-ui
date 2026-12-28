@@ -3,6 +3,8 @@
 // Phase 2: Independent hooks (no external component state dependencies)
 export { default as useChatResize, getChatBoxSize } from './useChatResize';
 export { default as useAppHeaderOffset } from './useAppHeaderOffset';
+export { default as useChatViewport, hasTouchKeyboard } from './useChatViewport';
+export { default as usePhonePanel } from './usePhonePanel';
 export { default as usePolling } from './usePolling';
 export { default as useFileUpload } from './useFileUpload';
 export { default as useEmailSend } from './useEmailSend';

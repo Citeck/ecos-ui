@@ -10,7 +10,7 @@ import isEqual from 'lodash/isEqual';
 import isNil from 'lodash/isNil';
 import set from 'lodash/set';
 import * as queryString from 'query-string';
-import { call, put, select, takeEvery, takeLatest, all, race, take } from 'redux-saga/effects';
+import { call, cancel, fork, put, select, takeEvery, takeLatest, all, race, take } from 'redux-saga/effects';
 
 import { applyJournalSetting, execRecordsActionComplete, runSearch, setJournalSetting, setPredicate } from '../actions/journals';
 import {
@@ -306,23 +306,32 @@ export function* resolveRelatedFilter({ api }, { payload = {} }) {
 
 export function* sagaGetBoardList({ api }, { payload }) {
   try {
-    const { journalId, stateId, enableEmptyData } = payload;
+    const { journalId, stateId } = payload;
 
     const boardList = yield call(api.kanban.getBoardList, { journalId });
-    const templateList = yield call(api.kanban.getBoardSettings, journalId);
-
     const isEnabled = !isEmpty(boardList);
 
-    yield put(setIsEnabled({ isEnabled, stateId }));
-    if (isEnabled || enableEmptyData) {
-      yield put(
-        setBoardList({
-          templateList,
-          boardList: KanbanConverter.prepareList(boardList),
-          stateId
-        })
-      );
+    let templateList = [];
+
+    if (isEnabled) {
+      try {
+        templateList = yield call(api.kanban.getBoardSettings, journalId);
+      } catch (e) {
+        // The boards can be opened without the presets
+        console.error('[kanban/sagaGetBoardList saga] presets error', e);
+      }
     }
+
+    // Together, once the presets are here: the switch to the view must not come before the boards to show in it
+    yield put(setIsEnabled({ isEnabled, stateId }));
+    // An empty list is stored too: the boards of this journal may have been deleted or closed to the user since the last visit
+    yield put(
+      setBoardList({
+        templateList,
+        boardList: KanbanConverter.prepareList(boardList),
+        stateId
+      })
+    );
   } catch (e) {
     console.error('[kanban/sagaGetBoardList saga] error', e);
   }
@@ -2028,9 +2037,9 @@ export function* sagaRefreshBoardData({ api }, { payload }) {
     return;
   }
 
-  yield put(setRefreshing({ stateId, isRefreshing: true }));
-
   try {
+    yield put(setRefreshing({ stateId, isRefreshing: true }));
+
     if (swimlaneGrouping) {
       // Re-derive the row set from the server and merge it with what is on screen.
       const { sortedValues, colorMap, columns: swimlaneColumns } = yield call(querySwimlaneValues, { api, stateId });
@@ -2089,13 +2098,17 @@ export function* sagaRefreshBoardData({ api }, { payload }) {
   }
 }
 
+/**
+ * Opening another board in the same page tab cancels the reload: its answer is about the board left, and
+ * written later it would replace the cards of the new one (COREDEV-725).
+ */
 export function* sagaReloadBoardData({ api }, { payload }) {
-  if (get(payload, 'silent')) {
-    yield call(sagaRefreshBoardData, { api }, { payload });
-    return;
-  }
+  const { stateId, silent } = payload;
 
-  yield call(sagaFullReloadBoardData, { api }, { payload });
+  yield race({
+    reload: call(silent ? sagaRefreshBoardData : sagaFullReloadBoardData, { api }, { payload }),
+    boardOpened: take(action => action.type === getBoardData().type && get(action, 'payload.stateId') === stateId)
+  });
 }
 
 export function* sagaFullReloadBoardData({ api }, { payload }) {
@@ -2122,10 +2135,37 @@ export function* sagaFullReloadBoardData({ api }, { payload }) {
   }
 }
 
+/**
+ * A new board load replaces the one still running for the same page tab. Left to run together, the two
+ * mixed their results: the answer for the board already left could arrive last and bring it back, or
+ * leave the columns of the new one loading forever (COREDEV-725). Loads of other page tabs go on.
+ */
+export function* watchBoardData(ea) {
+  const tasks = new Map();
+
+  while (true) {
+    const action = yield take(getBoardData().type);
+    const { stateId } = action.payload;
+
+    if (tasks.has(stateId)) {
+      yield cancel(tasks.get(stateId));
+    }
+
+    // Every opened page tab gets an id of its own, so finished loads must not pile up here
+    for (const [id, task] of tasks) {
+      if (!task.isRunning()) {
+        tasks.delete(id);
+      }
+    }
+
+    tasks.set(stateId, yield fork(sagaGetBoardData, ea, action));
+  }
+}
+
 export function* docStatusSaga(ea) {
   yield takeEvery(getBoardList().type, sagaGetBoardList, ea);
   yield takeEvery(getBoardConfig().type, sagaGetBoardConfig, ea);
-  yield takeEvery(getBoardData().type, sagaGetBoardData, ea);
+  yield fork(watchBoardData, ea);
   yield takeEvery(setDefaultBoardAndTemplate().type, sagaSetDefaultBoardAndTemplate, ea);
   yield takeEvery(selectBoardId().type, sagaSelectFromUrl, ea);
   yield takeEvery(selectTemplateId().type, sagaSelectFromUrl, ea);

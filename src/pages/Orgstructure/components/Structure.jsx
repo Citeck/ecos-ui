@@ -19,7 +19,7 @@ const Labels = {
 const rootGroup = 'emodel/authority-group@_orgstruct_home_';
 const tooltipId = 'add-group-button';
 
-const Structure = memo(function Structure({ tabId, toggleToFirstTab }) {
+const Structure = memo(function Structure({ tabId }) {
   const context = useOrgstructContext();
 
   const [canEdit, setCanEdit] = useState(false);
@@ -57,7 +57,7 @@ const Structure = memo(function Structure({ tabId, toggleToFirstTab }) {
         )}
       </div>
       <OrgstructureSearch />
-      <OrgstructBody tabId={tabId} toggleToFirstTab={toggleToFirstTab} />
+      <OrgstructBody tabId={tabId} />
     </>
   );
 }, arePropsEqual);

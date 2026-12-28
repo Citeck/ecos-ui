@@ -2,6 +2,7 @@ import React from 'react';
 
 import { t, extractLabel } from '@/helpers/util';
 import RecordActions from '@/components/core/Records/actions/recordActions';
+import { isErrorNotified, isSilentActionError } from '@/components/core/Records/actions/util/errorUtils';
 import BaseFormatter from '../../BaseFormatter';
 
 import { NotificationManager } from '@/services/notifications';
@@ -19,7 +20,9 @@ export default class ActionFormatter extends BaseFormatter {
     const { type, actionId } = config;
     let handler = () => {
       const ref = row.id || row.recordRef;
-      RecordActions.execForRecord(ref, { type });
+      Promise.resolve(RecordActions.execForRecord(ref, { type })).catch(e => {
+        console.error('[ActionFormatter] Failed to execute action', e);
+      });
     };
     let actionName = '';
     if (!actionId) {
@@ -28,11 +31,18 @@ export default class ActionFormatter extends BaseFormatter {
     } else {
       handler = async () => {
         const ref = row.id || row.recordRef;
-        const actions = await RecordActions.getActionsForRecord(ref, [actionId]);
-        if (!actions.length) {
-          NotificationManager.error(t('journals.formatter.action.execution-error'));
-        } else {
-          RecordActions.execForRecord(ref, actions[0]);
+        try {
+          const actions = await RecordActions.getActionsForRecord(ref, [actionId]);
+          if (!actions.length) {
+            NotificationManager.error(t('journals.formatter.action.execution-error'));
+          } else {
+            await RecordActions.execForRecord(ref, actions[0]);
+          }
+        } catch (e) {
+          console.error('[ActionFormatter] Failed to execute action', e);
+          if (!isErrorNotified(e) && !isSilentActionError(e)) {
+            NotificationManager.error(t('journals.formatter.action.execution-error'));
+          }
         }
       };
     }

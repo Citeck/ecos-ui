@@ -838,10 +838,16 @@ export default class SelectJournal extends Component {
   };
 
   fetchTableAttributes = rows => {
-    const { viewMode, forceReload } = this.props;
+    const { viewMode, forceReload, isSelectModalOpen } = this.props;
     const { isJournalConfigFetched, isGridDataReady } = this.state;
 
     if (viewMode !== DisplayModes.TABLE) {
+      return rows;
+    }
+
+    // The modal opened at mount loads the journal itself: a second load would land later and drop
+    // the rows the user has marked meanwhile
+    if (isSelectModalOpen && !rows.length) {
       return rows;
     }
 
@@ -950,7 +956,10 @@ export default class SelectJournal extends Component {
     this.setState({ isLoading: true, valueError: null });
 
     if (this.isQuery) {
-      !this.state.gridData.total && this.getJournalConfig().then(this.refreshGridData);
+      // The modal opened at mount loads the journal itself, as in `fetchTableAttributes`
+      const isLoadedByModal = this.props.isSelectModalOpen && isEmpty(selected);
+
+      !isLoadedByModal && !this.state.gridData.total && this.getJournalConfig().then(this.refreshGridData);
       return new Promise(resolve => {
         this.setState({ value: selected, isLoading: false }, () => shouldTriggerOnChange && isFunction(onChange) && onChange(selected));
         resolve();

@@ -21,8 +21,11 @@ import { AI_INTENTS, EDITOR_CONTEXT_HANDLERS, TAB_TYPES, getScriptContextLabel }
 import { exportChat } from './exportChatHistory';
 import {
   getChatBoxSize,
+  hasTouchKeyboard,
   useAppHeaderOffset,
   useChatResize,
+  useChatViewport,
+  usePhonePanel,
   useFileUpload,
   useWindowManagement,
   useAdditionalContext,
@@ -50,27 +53,16 @@ import './styles/index.scss';
 const CORNER_RESIZE_HANDLE = ['nw'];
 const NO_RESIZE_HANDLES = [];
 
-// Hook to detect if device is mobile
-const useIsMobile = () => {
-  const [isMobile, setIsMobile] = useState(() => {
-    if (typeof window === 'undefined') return false;
-    return window.innerWidth < 768;
-  });
-
-  useEffect(() => {
-    const handleResize = () => {
-      setIsMobile(window.innerWidth < 768);
-    };
-
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, []);
-
-  return isMobile;
-};
-
 const AIAssistantChat = () => {
-  const isMobile = useIsMobile();
+  const { isMobile, maxWidth, maxHeight, visibleTop, visibleHeight, screenWidth, isCompact, isInputOnly } = useChatViewport();
+  // Read by `.ai-assistant-chat--mobile` in styles/_chat-base.scss.
+  const mobileStyle = isMobile
+    ? {
+        '--chat-screen-width': `${screenWidth}px`,
+        // Only while typing; otherwise the stylesheet's own values.
+        ...(visibleHeight !== undefined && { '--chat-top': `${visibleTop}px`, '--chat-height': `${visibleHeight}px` })
+      }
+    : undefined;
   const [activeTab, setActiveTab] = useState(TAB_TYPES.UNIVERSAL);
   const [contextType, setContextType] = useState(() => editorContextService.getContext());
 
@@ -91,12 +83,17 @@ const AIAssistantChat = () => {
   // `useModalStacking`, which needs the open state from the former, keeps it current.
   const behindModalRef = useRef(false);
   const { isOpen, isMinimized, isVisible, handleClose: baseHandleClose, handleMinimize } = useWindowManagement({ behindModalRef });
-  const { chatSize, handleResize, isMaximized, toggleMaximize } = useChatResize();
+  const coversPhoneScreen = isMobile && isVisible;
+  usePhonePanel(coversPhoneScreen);
+  // Focusing the input there brings the on-screen keyboard up, see usePhonePanel.
+  const opensKeyboard = isMobile && hasTouchKeyboard();
+
+  const { chatSize, handleResize, isMaximized, toggleMaximize } = useChatResize({ maxWidth, maxHeight });
   // Full screen is a desktop layout of the resizable window: on mobile the panel already fills the
   // screen, and minimized it is the 50px bar in the corner whatever mode it will return to.
   const isFullScreen = isMaximized && !isMinimized && !isMobile;
   const appHeaderOffset = useAppHeaderOffset(isFullScreen);
-  const boxSize = getChatBoxSize(chatSize, isMinimized);
+  const boxSize = getChatBoxSize(chatSize, isMinimized, { maxWidth, maxHeight });
   // Set once the active tab's input is known (below); the stacking hook focuses it on bringing the
   // assistant forward.
   const focusInputRef = useRef(null);
@@ -115,10 +112,12 @@ const AIAssistantChat = () => {
     // The input is about to take the focus: behind a modal, typing would go into a hidden window.
     bringToFront();
     setActiveTab(TAB_TYPES.UNIVERSAL);
-    setTimeout(() => {
-      universalTextareaRef.current?.focus();
-    }, 50);
-  }, [bringToFront]);
+    if (!opensKeyboard) {
+      setTimeout(() => {
+        universalTextareaRef.current?.focus();
+      }, 50);
+    }
+  }, [bringToFront, opensKeyboard]);
 
   // Wrapper function that uses ref to access setMessage after it's available
   const setMessageWrapper = useCallback(value => {
@@ -296,12 +295,13 @@ const AIAssistantChat = () => {
 
   // Focus management
   useEffect(() => {
-    if (isOpen && !isMinimized) {
+    // Not on a phone: see usePhonePanel.
+    if (isOpen && !isMinimized && !opensKeyboard) {
       setTimeout(() => {
         currentTextareaRef.current?.focus();
       }, 100);
     }
-  }, [isOpen, isMinimized, activeTab, currentTextareaRef]);
+  }, [isOpen, isMinimized, opensKeyboard, activeTab, currentTextareaRef]);
 
   // Scroll to bottom only when new messages are added (not on progress updates)
   useEffect(() => {
@@ -619,11 +619,15 @@ const AIAssistantChat = () => {
       <div
         className={classNames('ai-assistant-chat ai-assistant-chat--tabs', {
           minimized: isMinimized,
+          'ai-assistant-chat--mobile': isMobile,
+          'ai-assistant-chat--compact': isMobile && isCompact,
+          'ai-assistant-chat--input-only': isMobile && isInputOnly,
           'ai-assistant-chat--drag-over': dragOver
         })}
         // The drop hint is drawn by a CSS pseudo-element, which can only take its text from an
         // attribute — a literal in the stylesheet showed Russian wording in the English UI.
         data-drop-hint={t('ai-assistant.drop-files-hint')}
+        style={mobileStyle}
         ref={chatRef}
         onDrop={e => {
           e.preventDefault();
@@ -766,6 +770,7 @@ const AIAssistantChat = () => {
         width={boxSize.width}
         height={boxSize.height}
         minConstraints={[300, 300]}
+        maxConstraints={[maxWidth, maxHeight]}
         onResize={handleResize}
         resizeHandles={isMinimized || isFullScreen ? NO_RESIZE_HANDLES : CORNER_RESIZE_HANDLE}
       >

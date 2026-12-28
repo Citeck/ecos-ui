@@ -406,4 +406,233 @@ describe('GroupEsignAction real @citeck/records-core integration (R7 / R9)', () 
       })
     );
   });
+
+  it('executes simpleSign via real records-core query and mutation without touching CryptoPro modules or sending certificate attributes', async () => {
+    const queryBodies = [];
+    const mutateCalls = [];
+    mockHttp.mockImplementation(async (url, opts) => {
+      if (url.includes('mutate')) {
+        mutateCalls.push({ url, body: opts && opts.body });
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            records: [{ id: 'my-app/sign-complete@created-1' }]
+          })
+        };
+      }
+
+      const body = opts && opts.body;
+      if (body && body.query && body.query.sourceId === 'my-app/sign-content') {
+        queryBodies.push(body);
+        const valueBySpec = {
+          'recordRef?id': 'emodel/task@simple-1',
+          'documentRef?id': null,
+          'docs[]?json': [],
+          'thumbprint?str': null,
+          'errorMessage?str': null,
+          'signMode?str': 'SIMPLE',
+          'signType?str': null
+        };
+        const responseAttributes = {};
+        Object.keys(body.attributes || {}).forEach(idx => {
+          responseAttributes[idx] = valueBySpec[body.attributes[idx]];
+        });
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            records: [
+              {
+                id: 'my-app/sign-content@1',
+                attributes: responseAttributes
+              }
+            ],
+            hasMore: false,
+            totalCount: 1
+          })
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          records: [
+            {
+              id: 'emodel/task@simple-1',
+              attributes: {
+                '.disp': 'Simple Task 1'
+              }
+            }
+          ]
+        })
+      };
+    });
+
+    const batchContext = {
+      cancelled: false,
+      cancel() {
+        this.cancelled = true;
+      }
+    };
+    const record = Records.get('emodel/task@simple-1');
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords(
+      [record],
+      {
+        config: {
+          contentToSign: { type: 'recs-query', sourceId: 'my-app/sign-content' },
+          signOutput: {
+            type: 'mutation',
+            recordRef: 'my-app/sign-complete',
+            attributes: {
+              outcome_sign: true,
+              'customComment?str': 'Approved via simple sign',
+              certSerial: 'SPOOF-SERIAL',
+              'certOwner?str': 'TEST_OWNER',
+              '.att(n:"certOwner"){str}': 'SPOOF_DOT_ATT',
+              'signatures[]?json': [{ value: 'TEST_SIG' }],
+              'signatureBase64?str': 'SPOOF_SIG',
+              'validFrom?str': '2020-01-01T00:00:00.000Z',
+              'validTo?str': '2030-01-01T00:00:00.000Z',
+              signType: 'SPOOF_PLAIN',
+              'signType?str': 'OTHER',
+              signedAt: '1999-01-01T00:00:00.000Z',
+              'signedAt?str': 'OLD'
+            }
+          }
+        }
+      },
+      { batchContext }
+    );
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@simple-1',
+            disp: 'Simple Task 1',
+            status: 'OK',
+            message: ''
+          }
+        ]
+      }
+    });
+    expect(batchContext.esignModulesPromise).toBeUndefined();
+    expect(EsignService.selectCertificate).not.toHaveBeenCalled();
+    expect(EsignApi.getCadespluginApi).not.toHaveBeenCalled();
+    expect(EsignApi.getSignedDocument).not.toHaveBeenCalled();
+    expect(queryBodies).toHaveLength(1);
+    expect(Object.values(queryBodies[0].attributes)).toEqual(expect.arrayContaining(['signMode?str', 'signType?str']));
+    expect(mutateCalls).toHaveLength(1);
+    expect(mutateCalls[0].body.records[0].id).toBe('my-app/sign-complete@');
+    const sentAttrs = mutateCalls[0].body.records[0].attributes;
+    expect(sentAttrs['recordRef?str']).toBe('emodel/task@simple-1');
+    expect(sentAttrs['outcome_sign?bool']).toBe(true);
+    expect(sentAttrs['customComment?str']).toBe('Approved via simple sign');
+    expect(sentAttrs['signType?str']).toBe('SIMPLE');
+    expect(sentAttrs['signedAt?str']).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(sentAttrs['signedAt?str']).not.toBe('OLD');
+    expect(sentAttrs['signedAt?str']).not.toBe('1999-01-01T00:00:00.000Z');
+    const sentKeys = Object.keys(sentAttrs);
+    expect(sentKeys.filter(key => key !== '_alias?str').sort()).toEqual([
+      'customComment?str',
+      'outcome_sign?bool',
+      'recordRef?str',
+      'signType?str',
+      'signedAt?str'
+    ]);
+    ['signatures', 'signatureBase64', 'certOwner', 'certSerial', 'validFrom', 'validTo'].forEach(omitted => {
+      expect(sentKeys.some(key => key === omitted || key.startsWith(`${omitted}?`) || key.startsWith(`${omitted}[]`))).toBe(false);
+    });
+  });
+
+  it('preserves CryptoPro auto-populated recordRef for @-ending mutation target when extraAttributes only contains typed recordRef?str: null', async () => {
+    const mutateCalls = [];
+    mockHttp.mockImplementation(async (url, opts) => {
+      if (url.includes('mutate')) {
+        mutateCalls.push({ url, body: opts && opts.body });
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            records: [{ id: 'my-app/sign-complete@created-2' }]
+          })
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          records: [
+            {
+              id: 'emodel/task@r2-control',
+              attributes: {
+                '.disp': 'Crypto Control Task'
+              }
+            }
+          ]
+        })
+      };
+    });
+
+    EsignService.selectCertificate.mockResolvedValue({
+      id: 'SER-2',
+      serialNumber: 'SER-2',
+      thumbprint: 'THUMB-2',
+      subject: 'Petrov',
+      validFrom: '2025-01-01T00:00:00.000Z',
+      validTo: '2027-01-01T00:00:00.000Z'
+    });
+    EsignApi.getDocumentData.mockResolvedValue({ records: [{ data: 'RE9DX1Iy' }] });
+    EsignApi.getSignedDocument.mockResolvedValue('SIG_R2');
+    EsignApi.verifySigned.mockResolvedValue(true);
+
+    const record = Records.get('emodel/task@r2-control');
+    const executor = new GroupEsignAction();
+    const result = await executor.execForRecords([record], {
+      config: {
+        signOutput: {
+          type: 'mutation',
+          recordRef: 'my-app/sign-complete@',
+          attributes: {
+            'recordRef?str': null
+          }
+        }
+      }
+    });
+
+    expect(result).toEqual({
+      type: ResultTypes.RESULTS,
+      data: {
+        results: [
+          {
+            recordRef: 'emodel/task@r2-control',
+            disp: 'Crypto Control Task',
+            status: 'OK',
+            message: ''
+          }
+        ]
+      }
+    });
+    expect(mutateCalls).toHaveLength(1);
+    expect(mutateCalls[0].body.records[0].id).toBe('my-app/sign-complete@');
+    expect(mutateCalls[0].body.records[0].attributes).toEqual(
+      expect.objectContaining({
+        'recordRef?str': 'emodel/task@r2-control',
+        'signatureBase64?str': 'SIG_R2',
+        'signatures?json': [{ docRef: 'emodel/task@r2-control', signatureBase64: 'SIG_R2' }],
+        'certOwner?str': 'Petrov',
+        'certSerial?str': 'SER-2'
+      })
+    );
+  });
 });

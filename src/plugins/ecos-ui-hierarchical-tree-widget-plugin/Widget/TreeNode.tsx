@@ -1,4 +1,4 @@
-import { JournalUrlParams as JUP, SourcesId } from '@citeck/constants';
+import { SourcesId } from '@citeck/constants';
 import Records from '@citeck/records-core';
 import RecordImpl from '@citeck/records-core/Record';
 import classNames from 'classnames';
@@ -18,7 +18,7 @@ import { Icon, Tooltip } from '@/components/common';
 import { closeAllTooltips } from '@/components/common/Tooltip';
 import { DialogManager } from '@/components/common/dialogs';
 import { t } from '@/helpers/export/util';
-import { getSearchParams, updateCurrentUrl } from '@/helpers/urls';
+import { updateCurrentUrl } from '@/helpers/urls';
 import { isMobileDevice } from '@/helpers/util';
 import { NotificationManager } from '@/services/notifications';
 
@@ -40,6 +40,7 @@ const TreeNode = ({
   updateRootChilds,
   initialRecordRef,
   canEdit,
+  isJournalMode = false,
   isDraggingRow,
   toggleOpen,
   setRecords,
@@ -55,6 +56,7 @@ const TreeNode = ({
   onFetchChildren: (parent: string) => Promise<{ records: TreeNode[] }>;
   updateRootChilds: (childs: TreeNode[]) => void;
   canEdit: boolean;
+  isJournalMode?: boolean;
   setRecords: React.Dispatch<React.SetStateAction<TreeNode[]>>;
   toggleOpen?: () => void;
   callbackSubmitForm?: () => void;
@@ -68,8 +70,6 @@ const TreeNode = ({
   const dragCounter = useRef(0);
   const dragCtx = useContext(TreeDragContext);
 
-  const journalId = String(get(getSearchParams(), JUP.JOURNAL_ID, ''));
-  const isJournalMode = !!journalId;
   const sourceId = isJournalMode ? SourcesId.CATEGORY : SourcesId.WIKI;
 
   const isInternalDragSource = dragCtx?.draggedNode?.id === node.id;
@@ -486,6 +486,7 @@ const TreeNode = ({
                     onFetchChildren={onFetchChildren}
                     updateRootChilds={updateChilds}
                     canEdit={canEdit}
+                    isJournalMode={isJournalMode}
                     initialRecordRef={initialRecordRef}
                     reloadGrid={reloadGrid}
                     callbackSubmitForm={callbackSubmitForm}

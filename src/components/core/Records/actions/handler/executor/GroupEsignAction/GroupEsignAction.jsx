@@ -1,4 +1,4 @@
-import Records, { recordsQueryFetch } from '@citeck/records-core';
+import Records, { parseAttribute, recordsQueryFetch } from '@citeck/records-core';
 import { replaceAttributeValues } from '@citeck/records-core/utils/recordUtils';
 import get from 'lodash/get';
 import isFunction from 'lodash/isFunction';
@@ -35,6 +35,12 @@ const OUTPUT_TYPES = {
   MUTATION: 'mutation'
 };
 
+export const SIGN_MODES = {
+  CRYPTO_PRO: 'CRYPTO_PRO',
+  SIMPLE: 'SIMPLE'
+};
+
+const VALID_SIGN_MODES = new Set(Object.values(SIGN_MODES));
 const VALID_CONTENT_FORMATS = new Set(['auto', 'base64', 'url']);
 
 const RECS_QUERY_ATTS = {
@@ -42,14 +48,38 @@ const RECS_QUERY_ATTS = {
   documentRef: 'documentRef?id',
   docs: 'docs[]?json',
   thumbprint: 'thumbprint?str',
-  errorMessage: 'errorMessage?str'
+  errorMessage: 'errorMessage?str',
+  signMode: 'signMode?str',
+  signType: 'signType?str'
 };
+
+const SIGNING_MANAGED_ATTRIBUTES = new Set([
+  'signatures',
+  'signatureBase64',
+  'certOwner',
+  'certSerial',
+  'validFrom',
+  'validTo',
+  'signType',
+  'signedAt'
+]);
+
+function getCanonicalAttributeName(key) {
+  if (typeof key !== 'string') {
+    return key;
+  }
+
+  const parsed = parseAttribute(key);
+  return (parsed && parsed.name) || key;
+}
 
 export const Labels = {
   ACTION_NAME: 'record-action.group-esign.name',
   ERROR_INVALID_CONFIG: 'record-action.group-esign.error.invalid-config',
   ERROR_UNSUPPORTED_CONTENT_TYPE: 'record-action.group-esign.error.unsupported-content-type',
   ERROR_UNSUPPORTED_OUTPUT_TYPE: 'record-action.group-esign.error.unsupported-output-type',
+  ERROR_UNSUPPORTED_SIGN_MODE: 'record-action.group-esign.error.unsupported-sign-mode',
+  ERROR_SIMPLE_SIGN_UNSUPPORTED_OUTPUT: 'record-action.group-esign.error.simple-sign-unsupported-output',
   ERROR_MISSING_QUERY_SOURCE_ID: 'record-action.group-esign.error.missing-query-source-id',
   ERROR_THUMBPRINT_LOAD_FAILED: 'record-action.group-esign.error.thumbprint-load-failed',
   ERROR_NO_DOCS_TO_SIGN: 'record-action.group-esign.error.no-docs-to-sign',
@@ -61,6 +91,7 @@ export const Labels = {
   ERROR_AMBIGUOUS_CONTENT: 'record-action.group-esign.error.ambiguous-content',
   ERROR_UNSAFE_CONTENT_URL: 'record-action.group-esign.error.unsafe-content-url',
   ERROR_SIGN_FAILED: 'record-action.group-esign.error.sign-failed',
+  ERROR_SIGN_PARTIALLY_CANCELLED: 'record-action.group-esign.error.sign-partially-cancelled',
   ERROR_SIGN_VERIFICATION_FAILED: 'record-action.group-esign.error.verification-failed',
   ERROR_UNKNOWN: 'record-action.group-esign.error.unknown'
 };
@@ -296,6 +327,47 @@ function parseDocsList(rawDocs) {
   return { status: 'ok', docs };
 }
 
+function formatUnsupportedSignMode(rawSignMode) {
+  if (typeof rawSignMode === 'string') {
+    return rawSignMode.trim();
+  }
+
+  if (Array.isArray(rawSignMode)) {
+    return '[array]';
+  }
+
+  if (rawSignMode !== null && typeof rawSignMode === 'object') {
+    return '[object]';
+  }
+
+  try {
+    return String(rawSignMode);
+  } catch {
+    return typeof rawSignMode;
+  }
+}
+
+function parseItemSignMode(rawSignMode) {
+  if (rawSignMode === undefined || rawSignMode === null) {
+    return { signMode: SIGN_MODES.CRYPTO_PRO };
+  }
+
+  if (typeof rawSignMode !== 'string') {
+    return { error: t(Labels.ERROR_UNSUPPORTED_SIGN_MODE, { mode: formatUnsupportedSignMode(rawSignMode) }) };
+  }
+
+  const trimmed = rawSignMode.trim();
+  if (!trimmed) {
+    return { signMode: SIGN_MODES.CRYPTO_PRO };
+  }
+
+  if (!VALID_SIGN_MODES.has(trimmed)) {
+    return { error: t(Labels.ERROR_UNSUPPORTED_SIGN_MODE, { mode: trimmed }) };
+  }
+
+  return { signMode: trimmed };
+}
+
 function parseActionConfig(rawConfig) {
   const config = rawConfig || {};
   const signType = typeof config.signType === 'string' && config.signType.trim() ? config.signType.trim() : undefined;
@@ -494,10 +566,11 @@ export default class GroupEsignAction extends ActionsExecutor {
 
     const results = new Array(normalizedRecords.length);
     const succeeded = [];
+    const committedRecords = [];
     let resolvedEntries = [];
 
     try {
-      resolvedEntries = await this._resolveContentToSign(normalizedRecords, config.contentToSign, results);
+      resolvedEntries = await this._resolveContentToSign(normalizedRecords, config.contentToSign, config.signOutput, results);
     } catch (error) {
       if (!batchContext.cancelled) {
         batchContext.cancel();
@@ -524,65 +597,21 @@ export default class GroupEsignAction extends ActionsExecutor {
       };
     }
 
-    // Lazy-load esign modules on demand so importing the actions registry does not eagerly
-    // initialize cadesplugin_api.js on pages or tests that never trigger digital signing.
-    if (!batchContext.esignModulesPromise) {
-      batchContext.esignModulesPromise = Promise.all([import('@/services/esign'), import('@/api/esign')]);
-    }
-    const [{ default: EsignService }, { default: EsignApi }] = await batchContext.esignModulesPromise;
-
-    if (batchContext.cancelled) {
-      return false;
-    }
-
-    if (!(batchContext.certCache instanceof Map)) {
-      batchContext.certCache = new Map();
-    }
-    const certCache = batchContext.certCache;
-
-    const needsManualCert = resolvedEntries.some(entry => !entry.thumbprint);
+    const cryptoEntries = resolvedEntries.filter(entry => entry.signMode !== SIGN_MODES.SIMPLE);
+    let EsignService = null;
+    let EsignApi = null;
+    let certCache = null;
     let selectedCertificate = null;
 
-    if (needsManualCert) {
-      if (!batchContext.certificatePromise) {
-        hideOverlappingDialogs();
-        try {
-          batchContext.certificatePromise = Promise.resolve(EsignService.selectCertificate());
-        } catch (error) {
-          batchContext.certificatePromise = Promise.reject(error);
-        }
+    if (cryptoEntries.length > 0) {
+      // Lazy-load esign modules on demand so importing the actions registry does not eagerly
+      // initialize cadesplugin_api.js on pages or tests that never trigger digital signing.
+      if (!batchContext.esignModulesPromise) {
+        batchContext.esignModulesPromise = Promise.all([import('@/services/esign'), import('@/api/esign')]);
       }
 
       try {
-        selectedCertificate = await batchContext.certificatePromise;
-      } catch (error) {
-        if (!batchContext.cancelled) {
-          batchContext.cancel();
-          hideDialogById(CUSTOM_DIALOG_ID);
-          DialogManager.showInfoDialog({ title: 'error', text: extractErrorMessage(error) });
-        }
-        return false;
-      }
-
-      if (!selectedCertificate || batchContext.cancelled) {
-        batchContext.cancel();
-        return false;
-      }
-
-      if (selectedCertificate.thumbprint && !certCache.has(selectedCertificate.thumbprint)) {
-        certCache.set(selectedCertificate.thumbprint, Promise.resolve(selectedCertificate));
-      }
-    } else {
-      if (!batchContext.cadespluginApiPromise) {
-        try {
-          batchContext.cadespluginApiPromise = Promise.resolve(EsignApi.getCadespluginApi());
-        } catch (error) {
-          batchContext.cadespluginApiPromise = Promise.reject(error);
-        }
-      }
-
-      try {
-        await batchContext.cadespluginApiPromise;
+        [{ default: EsignService }, { default: EsignApi }] = await batchContext.esignModulesPromise;
       } catch (error) {
         if (!batchContext.cancelled) {
           batchContext.cancel();
@@ -595,6 +624,67 @@ export default class GroupEsignAction extends ActionsExecutor {
       if (batchContext.cancelled) {
         return false;
       }
+
+      if (!(batchContext.certCache instanceof Map)) {
+        batchContext.certCache = new Map();
+      }
+      certCache = batchContext.certCache;
+
+      const needsManualCert = cryptoEntries.some(entry => !entry.thumbprint);
+
+      if (needsManualCert) {
+        if (!batchContext.certificatePromise) {
+          hideOverlappingDialogs();
+          try {
+            batchContext.certificatePromise = Promise.resolve(EsignService.selectCertificate());
+          } catch (error) {
+            batchContext.certificatePromise = Promise.reject(error);
+          }
+        }
+
+        try {
+          selectedCertificate = await batchContext.certificatePromise;
+        } catch (error) {
+          if (!batchContext.cancelled) {
+            batchContext.cancel();
+            hideDialogById(CUSTOM_DIALOG_ID);
+            DialogManager.showInfoDialog({ title: 'error', text: extractErrorMessage(error) });
+          }
+          return false;
+        }
+
+        if (!selectedCertificate || batchContext.cancelled) {
+          batchContext.cancel();
+          return false;
+        }
+
+        if (selectedCertificate.thumbprint && !certCache.has(selectedCertificate.thumbprint)) {
+          certCache.set(selectedCertificate.thumbprint, Promise.resolve(selectedCertificate));
+        }
+      } else {
+        if (!batchContext.cadespluginApiPromise) {
+          try {
+            batchContext.cadespluginApiPromise = Promise.resolve(EsignApi.getCadespluginApi());
+          } catch (error) {
+            batchContext.cadespluginApiPromise = Promise.reject(error);
+          }
+        }
+
+        try {
+          await batchContext.cadespluginApiPromise;
+        } catch (error) {
+          if (!batchContext.cancelled) {
+            batchContext.cancel();
+            hideDialogById(CUSTOM_DIALOG_ID);
+            DialogManager.showInfoDialog({ title: 'error', text: extractErrorMessage(error) });
+          }
+          return false;
+        }
+
+        if (batchContext.cancelled) {
+          return false;
+        }
+      }
     }
 
     const getAlfrescoEnabled = () => {
@@ -605,57 +695,119 @@ export default class GroupEsignAction extends ActionsExecutor {
     };
 
     const processEntry = async entry => {
-      const { index, record, docs, thumbprint } = entry;
+      const { index, record, docs, thumbprint, signMode, signType } = entry;
       const recordRef = record.id;
       let disp = recordRef;
 
       try {
         disp = await this._loadRecordDisp(record);
-
-        const certificate = thumbprint ? await this._resolveCertificateByThumbprint(EsignApi, thumbprint, certCache) : selectedCertificate;
-
-        const signedDocs = [];
-        for (const doc of docs) {
-          const base64 = await this._loadDocumentBase64(EsignApi, doc.docRef, doc.contentAtt, doc.format);
-          const signatureBase64 = await EsignApi.getSignedDocument(certificate.thumbprint, base64);
-          if (!signatureBase64) {
-            throw new Error(t(Labels.ERROR_SIGN_FAILED));
-          }
-
-          const isVerified = await EsignApi.verifySigned(signatureBase64, base64);
-          if (!isVerified) {
-            throw new Error(t(Labels.ERROR_SIGN_VERIFICATION_FAILED));
-          }
-
-          signedDocs.push({
-            docRef: doc.docRef,
-            signatureBase64
-          });
+        if (batchContext.cancelled) {
+          return;
         }
 
-        if (config.signOutput.type === OUTPUT_TYPES.MUTATION) {
-          const devMode = get(EsignApi, 'cadespluginApi.mode', null);
-          const metadata = EsignConverter.getCertificateMetadata(certificate, {
-            signType: config.signType,
-            devMode
-          });
+        if (signMode === SIGN_MODES.SIMPLE) {
+          if (config.signOutput.type !== OUTPUT_TYPES.MUTATION) {
+            throw new Error(t(Labels.ERROR_SIMPLE_SIGN_UNSUPPORTED_OUTPUT));
+          }
 
-          await this._submitMutation({
+          const submitted = await this._submitMutation({
             record,
-            signedDocs,
-            metadata,
-            signOutput: config.signOutput
-          });
-        } else {
-          await this._submitEsignApi({
-            esignApi: EsignApi,
-            signedDocs,
+            simpleSign: true,
+            metadata: {
+              signType: signType || config.signType || 'SIMPLE',
+              signedAt: new Date().toISOString()
+            },
             signOutput: config.signOutput,
-            getAlfrescoEnabled
+            batchContext
           });
+          if (!submitted) {
+            return;
+          }
+        } else {
+          const certificate = thumbprint
+            ? await this._resolveCertificateByThumbprint(EsignApi, thumbprint, certCache)
+            : selectedCertificate;
+          if (batchContext.cancelled) {
+            return;
+          }
+
+          const signedDocs = [];
+          for (const doc of docs) {
+            if (batchContext.cancelled) {
+              return;
+            }
+            const base64 = await this._loadDocumentBase64(EsignApi, doc.docRef, doc.contentAtt, doc.format);
+            if (batchContext.cancelled) {
+              return;
+            }
+            const signatureBase64 = await EsignApi.getSignedDocument(certificate.thumbprint, base64);
+            if (!signatureBase64) {
+              throw new Error(t(Labels.ERROR_SIGN_FAILED));
+            }
+            if (batchContext.cancelled) {
+              return;
+            }
+
+            const isVerified = await EsignApi.verifySigned(signatureBase64, base64);
+            if (!isVerified) {
+              throw new Error(t(Labels.ERROR_SIGN_VERIFICATION_FAILED));
+            }
+            if (batchContext.cancelled) {
+              return;
+            }
+
+            signedDocs.push({
+              docRef: doc.docRef,
+              signatureBase64
+            });
+          }
+
+          if (config.signOutput.type === OUTPUT_TYPES.MUTATION) {
+            const devMode = get(EsignApi, 'cadespluginApi.mode', null);
+            const metadata = EsignConverter.getCertificateMetadata(certificate, {
+              signType: signType || config.signType,
+              devMode
+            });
+
+            const submitted = await this._submitMutation({
+              record,
+              signedDocs,
+              metadata,
+              signOutput: config.signOutput,
+              batchContext
+            });
+            if (!submitted) {
+              return;
+            }
+          } else {
+            const submitResult = await this._submitEsignApi({
+              esignApi: EsignApi,
+              signedDocs,
+              signOutput: config.signOutput,
+              getAlfrescoEnabled,
+              batchContext
+            });
+            if (submitResult.status === 'cancelled') {
+              return;
+            }
+            if (submitResult.status === 'partial') {
+              committedRecords.push(record);
+              results[index] = {
+                recordRef,
+                disp,
+                status: 'ERROR',
+                message: t(Labels.ERROR_SIGN_PARTIALLY_CANCELLED, {
+                  signed: submitResult.submittedCount,
+                  total: submitResult.totalCount
+                })
+              };
+              return;
+            }
+          }
         }
 
         succeeded.push({ record, recordRef, disp });
+        committedRecords.push(record);
         results[index] = {
           recordRef,
           disp,
@@ -674,23 +826,37 @@ export default class GroupEsignAction extends ActionsExecutor {
 
     for (const entry of resolvedEntries) {
       if (batchContext.cancelled) {
-        return false;
+        break;
       }
       await processEntry(entry);
     }
 
-    if (batchContext.cancelled) {
-      return false;
-    }
-
-    succeeded.forEach(({ record }) => {
+    committedRecords.forEach(record => {
       if (record && isFunction(record.update)) {
         record.update();
       }
     });
 
+    if (batchContext.cancelled) {
+      if (!committedRecords.length || config.noResultModal) {
+        return false;
+      }
+
+      batchContext.preservePartialResults = true;
+      return {
+        type: ResultTypes.RESULTS,
+        data: {
+          results: results.filter(Boolean)
+        }
+      };
+    }
+
     if (config.noResultModal) {
       return succeeded.length > 0;
+    }
+
+    if (committedRecords.length > 0) {
+      batchContext.preservePartialResults = true;
     }
 
     return {
@@ -711,7 +877,7 @@ export default class GroupEsignAction extends ActionsExecutor {
     return loadedDisp ? String(loadedDisp) : fallback;
   }
 
-  async _resolveContentToSign(normalizedRecords, contentToSign, results) {
+  async _resolveContentToSign(normalizedRecords, contentToSign, signOutput, results) {
     if (contentToSign.type === CONTENT_TYPES.SIMPLE) {
       const resolvedEntries = [];
       const thumbprintAtt = contentToSign.thumbprintAtt;
@@ -722,7 +888,9 @@ export default class GroupEsignAction extends ActionsExecutor {
             index,
             record,
             docs: [{ docRef: record.id, contentAtt: contentToSign.contentAtt, format: contentToSign.format }],
-            thumbprint: null
+            thumbprint: null,
+            signMode: SIGN_MODES.CRYPTO_PRO,
+            signType: null
           });
         });
         return resolvedEntries;
@@ -750,7 +918,9 @@ export default class GroupEsignAction extends ActionsExecutor {
             index,
             record,
             docs: [{ docRef: record.id, contentAtt: contentToSign.contentAtt, format: contentToSign.format }],
-            thumbprint
+            thumbprint,
+            signMode: SIGN_MODES.CRYPTO_PRO,
+            signType: null
           });
         } catch (error) {
           const disp = await this._loadRecordDisp(record);
@@ -766,10 +936,10 @@ export default class GroupEsignAction extends ActionsExecutor {
       return resolvedEntries;
     }
 
-    return this._resolveRecsQuery(normalizedRecords, contentToSign, results);
+    return this._resolveRecsQuery(normalizedRecords, contentToSign, signOutput, results);
   }
 
-  async _resolveRecsQuery(normalizedRecords, contentToSign, results) {
+  async _resolveRecsQuery(normalizedRecords, contentToSign, signOutput, results) {
     const recordRefs = normalizedRecords.map(record => record.id);
     const pageSize = contentToSign.pageMaxItems || Math.max(recordRefs.length, DEFAULT_RECS_QUERY_PAGE_SIZE);
     const itemsByRef = new Map();
@@ -892,6 +1062,44 @@ export default class GroupEsignAction extends ActionsExecutor {
         continue;
       }
 
+      const { signMode, error: signModeError } = parseItemSignMode(getItemField(item, 'signMode'));
+      if (signModeError) {
+        const disp = await this._loadRecordDisp(record);
+        results[index] = {
+          recordRef: record.id,
+          disp,
+          status: 'ERROR',
+          message: signModeError
+        };
+        continue;
+      }
+
+      const rawSignType = getItemField(item, 'signType');
+      const signType = typeof rawSignType === 'string' && rawSignType.trim() ? rawSignType.trim() : null;
+
+      if (signMode === SIGN_MODES.SIMPLE) {
+        if (signOutput.type !== OUTPUT_TYPES.MUTATION) {
+          const disp = await this._loadRecordDisp(record);
+          results[index] = {
+            recordRef: record.id,
+            disp,
+            status: 'ERROR',
+            message: t(Labels.ERROR_SIMPLE_SIGN_UNSUPPORTED_OUTPUT)
+          };
+          continue;
+        }
+
+        resolvedEntries.push({
+          index,
+          record,
+          docs: [],
+          thumbprint: null,
+          signMode: SIGN_MODES.SIMPLE,
+          signType
+        });
+        continue;
+      }
+
       const parsedDocs = parseDocsList(getItemField(item, 'docs'));
       if (parsedDocs.status === 'invalid') {
         const disp = await this._loadRecordDisp(record);
@@ -922,7 +1130,9 @@ export default class GroupEsignAction extends ActionsExecutor {
         index,
         record,
         docs: parsedDocs.docs,
-        thumbprint
+        thumbprint,
+        signMode: SIGN_MODES.CRYPTO_PRO,
+        signType
       });
     }
 
@@ -1122,12 +1332,29 @@ export default class GroupEsignAction extends ActionsExecutor {
     return arrayBufferToBase64(buffer);
   }
 
-  async _submitEsignApi({ esignApi, signedDocs, signOutput, getAlfrescoEnabled }) {
+  async _submitEsignApi({ esignApi, signedDocs, signOutput, getAlfrescoEnabled, batchContext = null }) {
     const user = get(window, 'Citeck.constants.USERNAME', '');
     const extraParams = isPlainObject(signOutput.params) ? signOutput.params : {};
+    let submittedCount = 0;
 
     for (const { docRef, signatureBase64 } of signedDocs) {
+      if (batchContext && batchContext.cancelled) {
+        return {
+          status: submittedCount > 0 ? 'partial' : 'cancelled',
+          submittedCount,
+          totalCount: signedDocs.length
+        };
+      }
+
       const hasAlfresco = isAlfrescoRef(docRef) ? true : await getAlfrescoEnabled();
+      if (batchContext && batchContext.cancelled) {
+        return {
+          status: submittedCount > 0 ? 'partial' : 'cancelled',
+          submittedCount,
+          totalCount: signedDocs.length
+        };
+      }
+
       const queryParams = EsignConverter.getSignQueryParams({
         ...extraParams,
         document: docRef,
@@ -1146,32 +1373,56 @@ export default class GroupEsignAction extends ActionsExecutor {
           get(signResponse, 'errorString') || get(signResponse, 'error') || get(signResponse, 'message') || t(Labels.ERROR_SIGN_FAILED);
         throw new Error(String(errorMessage));
       }
+
+      submittedCount += 1;
     }
+
+    return {
+      status: 'ok',
+      submittedCount,
+      totalCount: signedDocs.length
+    };
   }
 
-  async _submitMutation({ record, signedDocs, metadata, signOutput }) {
-    const extraAttributes = isPlainObject(signOutput.attributes) ? await replaceAttributeValues(signOutput.attributes, record) : {};
+  async _submitMutation({ record, signedDocs = [], metadata, signOutput, simpleSign = false, batchContext = null }) {
+    const rawExtraAttributes = isPlainObject(signOutput.attributes) ? await replaceAttributeValues(signOutput.attributes, record) : {};
+    if (batchContext && batchContext.cancelled) {
+      return false;
+    }
 
-    const attributes = {
-      ...extraAttributes,
-      signatures: signedDocs,
-      ...(signedDocs.length === 1 ? { signatureBase64: signedDocs[0].signatureBase64 } : {}),
-      certOwner: metadata.certOwner,
-      certSerial: metadata.certSerial,
-      validFrom: metadata.validFrom,
-      validTo: metadata.validTo,
-      signType: metadata.signType,
-      signedAt: metadata.signedAt
-    };
+    const extraAttributes = isPlainObject(rawExtraAttributes) ? rawExtraAttributes : {};
 
-    if (signedDocs.length !== 1) {
-      delete attributes.signatureBase64;
+    const attributes = {};
+    Object.keys(extraAttributes).forEach(key => {
+      if (!SIGNING_MANAGED_ATTRIBUTES.has(getCanonicalAttributeName(key))) {
+        attributes[key] = extraAttributes[key];
+      }
+    });
+
+    if (simpleSign) {
+      attributes.signType = metadata.signType;
+      attributes.signedAt = metadata.signedAt;
+    } else {
+      attributes.signatures = signedDocs;
+      if (signedDocs.length === 1) {
+        attributes.signatureBase64 = signedDocs[0].signatureBase64;
+      }
+      attributes.certOwner = metadata.certOwner;
+      attributes.certSerial = metadata.certSerial;
+      attributes.validFrom = metadata.validFrom;
+      attributes.validTo = metadata.validTo;
+      attributes.signType = metadata.signType;
+      attributes.signedAt = metadata.signedAt;
     }
 
     let targetRef = record.id;
 
     if (signOutput.recordRef) {
       const replaced = await replaceAttributeValues({ recordRef: signOutput.recordRef }, record);
+      if (batchContext && batchContext.cancelled) {
+        return false;
+      }
+
       const resolvedRef = isPlainObject(replaced) ? replaced.recordRef : null;
       if (typeof resolvedRef !== 'string' || !resolvedRef.trim()) {
         throw new Error(t(Labels.ERROR_INVALID_OUTPUT_REF));
@@ -1186,12 +1437,17 @@ export default class GroupEsignAction extends ActionsExecutor {
       }
     }
 
+    if (batchContext && batchContext.cancelled) {
+      return false;
+    }
+
     const targetRecord = Records.getRecordToEdit(targetRef);
     Object.keys(attributes).forEach(key => {
       targetRecord.att(key, attributes[key]);
     });
 
     await targetRecord.save();
+    return true;
   }
 
   getDefaultActionModel() {

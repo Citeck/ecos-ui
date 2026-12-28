@@ -32,6 +32,9 @@ const _array = (str, checkForEmpty) => {
 export default class SelectOrgstructComponent extends BaseComponent {
   _root = null;
   _lastRootGroup = undefined;
+  // The React root whose window opens together with the field
+  _autoOpenRoot = null;
+  _isWindowAutoOpened = false;
 
   static schema(...extend) {
     return BaseComponent.schema(
@@ -166,6 +169,13 @@ export default class SelectOrgstructComponent extends BaseComponent {
       return;
     }
 
+    if (this.takeOpenOnEdit()) {
+      this._autoOpenRoot = this._root;
+      this._isWindowAutoOpened = true;
+    } else if (this._autoOpenRoot !== this._root) {
+      this._isWindowAutoOpened = false;
+    }
+
     const rootGroupName = config.rootGroupName !== undefined ? config.rootGroupName : this._getRootGroup();
     this._lastRootGroup = rootGroupName;
 
@@ -192,7 +202,9 @@ export default class SelectOrgstructComponent extends BaseComponent {
         isIncludedAdminGroup={comp.isIncludedAdminGroup}
         isSearchInAllGroups={comp.isSearchInAllGroups}
         isSkipSearchInWorkspace={comp.isSkipSearchInWorkspace}
+        openByDefault={this._autoOpenRoot === this._root}
         onChange={this.onValueChange}
+        onCancelSelect={this.onCancelSelection}
         onError={console.error}
         viewModeType={comp.viewModeType}
       />
@@ -226,7 +238,17 @@ export default class SelectOrgstructComponent extends BaseComponent {
     return super.destroy();
   }
 
+  // Any dismissal of the select window. The one opened together with an empty field takes the edit
+  // mode with it; a window opened by the user only closes.
+  onCancelSelection = () => {
+    if (this._isWindowAutoOpened) {
+      this._isWindowAutoOpened = false;
+      this.cancelInlineEdit();
+    }
+  };
+
   onValueChange = value => {
+    this._isWindowAutoOpened = false;
     this.updateValue({ modified: true, changeByUser: true }, value === null ? this.emptyValue : value);
     this.refreshDOM();
   };

@@ -8,7 +8,7 @@ import { t } from '@/helpers/export/util';
 import EcosProgressBar from '@/components/common/EcosProgressBar';
 import { DialogManager } from '@/components/common/dialogs';
 import { notifyStart, removeNotify } from '../../util/actionUtils';
-import { ResultTypes } from '../../util/constants';
+import { ResultTypes, normalizeResultType } from '../../util/constants';
 import ActionsExecutor from '../ActionsExecutor';
 
 const STATUS_WAITING = 'WAITING';
@@ -23,7 +23,8 @@ const ATT_PROCESSED_COUNT = 'processedCount?num';
 const WAITING_DELAY_TIME = [200, 500, 1000, 2000, 3000, 4000, 5000];
 
 const Labels = {
-  SENDING_TO_EMAIL: 'record-action.name.export-report.msg.sending-to-email'
+  SENDING_TO_EMAIL: 'record-action.name.export-report.msg.sending-to-email',
+  UNEXPECTED_STATUS: 'records-actions.server-group-actions-v2.error.unexpected-status'
 };
 
 export default class ServerGroupActionV2 extends ActionsExecutor {
@@ -144,13 +145,16 @@ export default class ServerGroupActionV2 extends ActionsExecutor {
         } else {
           if (status === STATUS_COMPLETED) {
             let result = actionAtts[ATT_RESULT];
-            if (result && result.type) {
-              result.type = result.type.toLowerCase();
+            if (result && typeof result === 'object' && result.type) {
+              result = {
+                ...result,
+                type: normalizeResultType(result.type)
+              };
             }
             promiseResolve(result);
           } else {
             console.error('[ServerGroupActionV2] error', { values, action, actionAtts });
-            promiseReject(new Error('Group action completed with unexpected status. Result: ' + JSON.stringify(actionAtts)));
+            promiseReject(new Error(t(Labels.UNEXPECTED_STATUS)));
           }
         }
       } catch (e) {

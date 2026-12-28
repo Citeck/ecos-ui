@@ -172,3 +172,32 @@ describe('journal view tabs: icon sizes (COREDEV-349)', () => {
     expect(scss).toMatch(/\.ecos-btn__text\s*{[^}]*display:\s*flex/);
   });
 });
+
+describe('journal view tabs on a mobile device', () => {
+  const renderMobileTabs = isKanbanEnabled => {
+    const store = configureStore([])({
+      view: { isMobile: true },
+      journals: { [STATE_ID]: { viewMode: 'kanban', url: {}, widgetsConfig: {} } },
+      kanban: { [STATE_ID]: { isEnabled: isKanbanEnabled } }
+    });
+
+    return render(
+      <Provider store={store}>
+        <ViewTabs stateId={STATE_ID} />
+      </Provider>
+    ).container.querySelectorAll('[id$="-table"]');
+  };
+
+  // COREDEV-725: the page only says that the kanban view is unavailable and asks to choose another one
+  it('offers the table when the opened kanban view is unavailable', () => {
+    const buttons = renderMobileTabs(false);
+
+    expect(buttons).toHaveLength(1);
+    // No tooltip on a mobile device, so the icon needs a name of its own
+    expect(buttons[0].getAttribute('aria-label')).toBeTruthy();
+  });
+
+  it('does not add the table button when the kanban view is available', () => {
+    expect(renderMobileTabs(true)).toHaveLength(0);
+  });
+});

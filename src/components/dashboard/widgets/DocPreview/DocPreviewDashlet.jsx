@@ -63,7 +63,7 @@ class DocPreviewDashlet extends BaseWidget {
   get dashletActions() {
     const { isShowSetting } = this.state;
 
-    if (isShowSetting || !this.props.config) {
+    if (isShowSetting || !this.props.config || this.props.isSettingsHidden) {
       return {};
     }
 

@@ -56,7 +56,7 @@ function* doGetDashboardConfigRequest({ api }, { payload }) {
   try {
     let keyRef = recordRef ? getRefWithAlfrescoPrefix(recordRef) : null;
     const { config, ...result } = yield call(api.dashboard.getDashboardByOneOf, { ...payload, dashboardId, recordRef: keyRef });
-    const modelAttributes = yield call(api.dashboard.getModelAttributes, result.key);
+    const modelAttributes = yield call(api.dashboard.getModelAttributes, result.modelTypeRef);
     const migratedConfig = DashboardService.migrateConfigFromOldVersion(config);
     const newConfig = yield select(() => selectNewVersionConfig(migratedConfig));
     const widgetsById = yield select(() => selectSelectedWidgetsById(newConfig));
