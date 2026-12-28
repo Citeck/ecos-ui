@@ -2761,6 +2761,8 @@
   "lexical.editor.char-limit.error": "<strong>Attention!</strong> Character limit reached. {{textLength}}/{{limit}}",
   "form-constructor.textarea.lexical-max-length.label": "Character limit",
   "form-constructor.textarea.lexical-max-length.tooltip": "Maximum number of characters allowed in the editor. Default: 5,000,000",
+  "form-constructor.textarea.view-as-markdown.label": "Show as Markdown",
+  "form-constructor.textarea.view-as-markdown.tooltip": "In view mode the value is shown as formatted text: headings, lists, emphasis",
   "form-constructor.textarea.script-context-type.label": "Script Context Type",
   "form-constructor.textarea.script-context-type.tooltip": "Select the script execution context for AI Assistant",
   "form-constructor.textarea.script-context.bpmn-script-task": "BPMN Script Task",

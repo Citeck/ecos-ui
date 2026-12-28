@@ -9,6 +9,7 @@ import isEmpty from 'lodash/isEmpty';
 import isEqual from 'lodash/isEqual';
 import isObject from 'lodash/isObject';
 import merge from 'lodash/merge';
+import { Marked } from 'marked';
 import NativePromise from 'native-promise-only';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -51,6 +52,24 @@ const sanitizeMarkup = value => {
   return typeof value === 'string' ? DOMPurify.sanitize(value) : value;
 };
 
+// `breaks`: a plain line break is one the author of the text has made, and it stays on screen.
+// `html`, `tag`: a tag in the text is a part of the text («the <name> field»), shown as it is written and not swallowed.
+// `image`: its description only — a picture would be requested from a foreign server by everyone who opens the record.
+const markdown = new Marked({
+  breaks: true,
+  tokenizer: { html: () => undefined, tag: () => undefined },
+  renderer: { image: ({ text }) => text }
+});
+const markdownToHtml = value => {
+  try {
+    return DOMPurify.sanitize(markdown.parse(value, { async: false }));
+  } catch (e) {
+    // The parser is recursive: thousands of nested quotes overflow the stack.
+    console.warn('TextAreaComponent | the value is not parsed as Markdown, shown as text', e);
+    return null;
+  }
+};
+
 export default class TextAreaComponent extends FormIOTextAreaComponent {
   static schema(...extend) {
     return FormIOTextAreaComponent.schema(
@@ -60,7 +79,8 @@ export default class TextAreaComponent extends FormIOTextAreaComponent {
         showWordCount: false,
         showCharCount: false,
         inputFormat: 'plain',
-        normalizeWhitespace: false
+        normalizeWhitespace: false,
+        viewAsMarkdown: false
       },
       ...extend
     );
@@ -115,6 +135,14 @@ export default class TextAreaComponent extends FormIOTextAreaComponent {
    */
   get isRichTextEditor() {
     return this.isLexicalEditor || this.isCkeEditor || this.isQuillEditor;
+  }
+
+  /**
+   * The field stores Markdown: view mode shows it as formatted text. Only a field without an editor:
+   * the value of an editor is markup or source code already.
+   */
+  get isMarkdownView() {
+    return Boolean(this.component.viewAsMarkdown) && this.isPlain;
   }
 
   hasChanged(newValue, oldValue) {
@@ -281,8 +309,9 @@ export default class TextAreaComponent extends FormIOTextAreaComponent {
     }
 
     let value = this.getValue();
+    const isEmptyValue = this.isEmpty(value);
 
-    value = this.isEmpty(value) ? this.defaultViewOnlyValue : this.getView(value);
+    value = isEmptyValue ? this.defaultViewOnlyValue : this.getView(value);
 
     if (this.component.wysiwyg) {
       // The legacy wysiwyg editor stores real markup, so it is rendered as markup, not escaped —
@@ -304,6 +333,15 @@ export default class TextAreaComponent extends FormIOTextAreaComponent {
       // Cause: https://citeck.atlassian.net/browse/COREDEV-427
       element.innerHTML = DOMPurify.sanitize(value);
     } else {
+      // Not the placeholder of an empty field: «-» is a list item in Markdown.
+      const html = this.isMarkdownView && !isEmptyValue && typeof value === 'string' ? markdownToHtml(value) : null;
+
+      if (html !== null) {
+        element.classList.add('textarea-markdown-view');
+        element.innerHTML = html;
+        return;
+      }
+
       element.textContent = value;
     }
   }
