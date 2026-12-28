@@ -16,8 +16,7 @@ FormioValidator.validators.required = {
       disabled = component.component.disabled;
     }
 
-    const optionalWhenDisabled = !(component.component && component.component.optionalWhenDisabled === false);
-    return (disabled && optionalWhenDisabled) || !component.isEmpty(value);
+    return disabled || !component.isEmpty(value);
   }
 };
 

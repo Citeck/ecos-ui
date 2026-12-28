@@ -30,6 +30,12 @@ describe('Validator Tests', () => {
   });
 
   it('Should test for required', () => {
+    const disabledOptionalFalse = new BaseComponent({ disabled: true, optionalWhenDisabled: false });
+    const enabledOptionalFalse = new BaseComponent({ disabled: false, optionalWhenDisabled: false });
+    const fallbackDisabledOptionalFalse = new BaseComponent({ optionalWhenDisabled: false });
+    delete fallbackDisabledOptionalFalse.component.disabled;
+    fallbackDisabledOptionalFalse._disabled = true;
+
     expect(Validator.validators.required.check(baseComponent, true, '')).toBe(false);
     expect(Validator.validators.required.check(baseComponent, true, 't')).toBe(true);
     expect(Validator.validators.required.check(baseComponent, false, '')).toBe(true);
@@ -47,6 +53,21 @@ describe('Validator Tests', () => {
     expect(Validator.validators.required.check(disabledComponent, true, null)).toBe(true);
     expect(Validator.validators.required.check(disabledComponent, true, [])).toBe(true);
     expect(Validator.validators.required.check(disabledComponent, true, ['test'])).toBe(true);
+
+    // Form Builder default `optionalWhenDisabled: false` must not block disabled required fields
+    expect(Validator.validators.required.check(disabledOptionalFalse, true, '')).toBe(true);
+    expect(Validator.validators.required.check(disabledOptionalFalse, true, null)).toBe(true);
+    expect(Validator.validators.required.check(disabledOptionalFalse, true, undefined)).toBe(true);
+    expect(Validator.validators.required.check(disabledOptionalFalse, true, [])).toBe(true);
+    expect(Validator.validators.required.check(fallbackDisabledOptionalFalse, true, '')).toBe(true);
+    expect(Validator.validators.required.check(fallbackDisabledOptionalFalse, true, null)).toBe(true);
+
+    // Enabled required field with `optionalWhenDisabled: false` still enforces required (including ECOSUI-314 precedence)
+    expect(Validator.validators.required.check(enabledOptionalFalse, true, '')).toBe(false);
+    expect(Validator.validators.required.check(enabledOptionalFalse, true, null)).toBe(false);
+    expect(Validator.validators.required.check(enabledOptionalFalse, true, 'value')).toBe(true);
+    enabledOptionalFalse._disabled = true;
+    expect(Validator.validators.required.check(enabledOptionalFalse, true, '')).toBe(false);
   });
 
   it('Should test for custom', () => {

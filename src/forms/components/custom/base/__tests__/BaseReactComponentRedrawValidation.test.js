@@ -1,5 +1,6 @@
 import Records from '@citeck/records-core';
 
+import { EMPTY_REQUIRED_CLASS, EMPTY_REQUIRED_FIELDS, EMPTY_REQUIRED_TABS, showEmptyRequired } from '../../../../emptyRequired';
 import { TestForm } from '../../../../test/forms2/TestForm';
 import { Components } from '../../../index';
 import { TAB_ERROR_ICON_CLASS, TAB_ERRORS_CLASS, TAB_INVALID_CLASS } from '../../../override/tabs/tabErrors';
@@ -417,15 +418,39 @@ describe('EMTC-653: Base.prototype.evaluate avoids cloning full form on formMode
   }, 20000);
 });
 
-describe('EMTC-465: Validator.required enforces required when optionalWhenDisabled is explicitly false', () => {
-  it('blocks empty disabled required component when optionalWhenDisabled is false while keeping optionalWhenDisabled=true optional', async () => {
+describe('Disabled required fields with Form Builder default optionalWhenDisabled=false', () => {
+  const createdForms = [];
+
+  const trackForm = async (definition, options = {}, data = null) => {
+    const wrapper = await TestForm.create(definition, options, data);
+    const form = wrapper.getForm();
+    form.nosubmit = true;
+    createdForms.push(form);
+    return { wrapper, form };
+  };
+
+  const submitNow = (form, state = 'submitted') => {
+    form.previSubmitTime = 0;
+    return form.submit(false, { state });
+  };
+
+  afterEach(() => {
+    while (createdForms.length > 0) {
+      const form = createdForms.pop();
+      if (form && !form._isDestroyed) {
+        form.destroy();
+      }
+    }
+  });
+
+  it('does not block empty disabled required fields when optionalWhenDisabled is false or true (backward-compatible 2.31.2 behavior)', async () => {
     const definition = {
       display: 'form',
       components: [
         {
           type: 'textfield',
-          key: 'crqTradeFormatHierarchy',
-          label: 'Trade format hierarchy',
+          key: 'disabledDefaultFalseField',
+          label: 'Disabled field with optionalWhenDisabled=false',
           input: true,
           disabled: true,
           optionalWhenDisabled: false,
@@ -443,18 +468,314 @@ describe('EMTC-465: Validator.required enforces required when optionalWhenDisabl
       ]
     };
 
-    const wrapper = await TestForm.create(definition, { formMode: 'CREATE' }, {});
-    const form = wrapper.getForm();
-    const mandatoryComp = form.getComponent('crqTradeFormatHierarchy');
+    const { form } = await trackForm(definition, { formMode: 'CREATE' }, {});
+    const defaultFalseComp = form.getComponent('disabledDefaultFalseField');
     const optionalComp = form.getComponent('optionalDisabledField');
 
     expect(optionalComp.checkValidity(form.data, true)).toBe(true);
-    expect(mandatoryComp.checkValidity(form.data, true)).toBe(false);
-    expect(mandatoryComp.error).toBeTruthy();
-    expect(form.checkValidity(form.submission.data, true)).toBe(false);
-
-    await mandatoryComp.setValue('hierarchy-ref-1');
-    expect(mandatoryComp.checkValidity(form.data, true)).toBe(true);
+    expect(defaultFalseComp.checkValidity(form.data, true)).toBe(true);
+    expect(defaultFalseComp.error).toBeFalsy();
     expect(form.checkValidity(form.submission.data, true)).toBe(true);
+    await expect(submitNow(form)).resolves.toBeTruthy();
+  });
+
+  it('allows contract / supplementary agreement create submit with logic-disabled number, enforces required when generate=false, and clears stale error when generate=true again', async () => {
+    const definition = {
+      display: 'form',
+      components: [
+        {
+          type: 'tabs',
+          key: 'tabs',
+          input: false,
+          persistent: false,
+          components: [
+            {
+              label: 'Main',
+              key: 'mainTab',
+              components: [
+                {
+                  type: 'checkbox',
+                  key: 'generate',
+                  label: 'Generate',
+                  input: true,
+                  defaultValue: true,
+                  optionalWhenDisabled: false,
+                  customConditional: "show = instance.options.formMode === 'CREATE'"
+                },
+                {
+                  type: 'textfield',
+                  key: 'number',
+                  label: 'Contract number',
+                  input: true,
+                  optionalWhenDisabled: false,
+                  defaultValue: '',
+                  validate: {
+                    required: true
+                  },
+                  logic: [
+                    {
+                      name: 'generate_event',
+                      trigger: {
+                        type: 'javascript',
+                        javascript:
+                          'const formMode = _.get(instance, "options.formMode");\nresult = data.generate === true && formMode === "CREATE";'
+                      },
+                      actions: [
+                        {
+                          name: 'set_disabled_on',
+                          type: 'property',
+                          property: {
+                            label: 'Disabled',
+                            value: 'disabled',
+                            type: 'boolean'
+                          },
+                          state: 'true'
+                        },
+                        {
+                          name: 'clear_value',
+                          type: 'value',
+                          value: 'value = null'
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const { wrapper, form } = await trackForm(definition, { formMode: 'CREATE' }, { generate: true });
+    showEmptyRequired(form, EMPTY_REQUIRED_TABS);
+
+    const tabs = form.getComponent('tabs');
+    const numberComp = form.getComponent('number');
+
+    // Initial CREATE state: generate=true disables number and clears value; submit succeeds and tab is not marked
+    expect(numberComp.component.disabled).toBe(true);
+    expect(numberComp.checkValidity(form.submission.data, true)).toBe(true);
+    expect(numberComp.error).toBeFalsy();
+    expect(tabs.tabLinks[0].tabLink.querySelector(`.${TAB_ERROR_ICON_CLASS}`)).toBeNull();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+
+    // Unchecking generate enables number and enforces required on empty value
+    await wrapper.setInputValue('generate', false);
+    expect(numberComp.component.disabled).toBe(false);
+    expect(tabs.tabLinks[0].tabLink.querySelector(`.${TAB_ERROR_ICON_CLASS}`)).not.toBeNull();
+
+    await expect(submitNow(form)).rejects.toBeTruthy();
+    expect(numberComp.error).toBeTruthy();
+    expect(numberComp.element.querySelectorAll('.formio-errors').length).toBe(1);
+    expect(tabs.tabLinks[0].classList.contains(TAB_INVALID_CLASS)).toBe(true);
+    expect(tabs.tabs[0].querySelector(`.${TAB_ERRORS_CLASS}`)).not.toBeNull();
+
+    // Re-checking generate disables number again, clears stale error/tab marks immediately, and allows submit
+    await wrapper.setInputValue('generate', true);
+    expect(numberComp.component.disabled).toBe(true);
+    expect(numberComp.error).toBeFalsy();
+    expect(numberComp.element.querySelectorAll('.formio-errors').length).toBe(0);
+    expect(numberComp.element.classList.contains('has-error')).toBe(false);
+    expect(tabs.tabLinks[0].classList.contains(TAB_INVALID_CLASS)).toBe(false);
+    expect(tabs.tabLinks[0].tabLink.querySelector(`.${TAB_ERROR_ICON_CLASS}`)).toBeNull();
+    expect(tabs.tabs[0].querySelector(`.${TAB_ERRORS_CLASS}`)).toBeNull();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+  });
+
+  it('allows incoming correspondence static disabled required field with optionalWhenDisabled=false and does not mark field or tab in emptyRequired', async () => {
+    const definition = {
+      display: 'form',
+      components: [
+        {
+          type: 'tabs',
+          key: 'tabs',
+          input: false,
+          persistent: false,
+          components: [
+            {
+              label: 'Main',
+              key: 'mainTab',
+              components: [
+                {
+                  type: 'textfield',
+                  key: 'registrationNumber',
+                  label: 'Registration number',
+                  input: true,
+                  disabled: true,
+                  optionalWhenDisabled: false,
+                  defaultValue: '',
+                  validate: {
+                    required: true,
+                    integer: false
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const { form } = await trackForm(definition, { formMode: 'CREATE' }, {});
+    showEmptyRequired(form, EMPTY_REQUIRED_FIELDS);
+
+    const tabs = form.getComponent('tabs');
+    const regNumComp = form.getComponent('registrationNumber');
+
+    expect(regNumComp.checkValidity(form.submission.data, true)).toBe(true);
+    expect(regNumComp.error).toBeFalsy();
+    expect(form.element.querySelector(`.${EMPTY_REQUIRED_CLASS}`)).toBeNull();
+    expect(tabs.tabLinks[0].tabLink.querySelector(`.${TAB_ERROR_ICON_CLASS}`)).toBeNull();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+  });
+
+  it('clears stale error and tab markers on BaseReactComponent when logic disables a required field with optionalWhenDisabled=false', async () => {
+    const definition = {
+      components: [
+        {
+          type: 'tabs',
+          key: 'tabs',
+          input: false,
+          persistent: false,
+          components: [
+            {
+              label: 'Main',
+              key: 'mainTab',
+              components: [{ type: 'textfield', key: 'mode', label: 'Mode', input: true }]
+            },
+            {
+              label: 'Details',
+              key: 'detailsTab',
+              components: [
+                {
+                  type: 'dummyJournalField',
+                  key: 'linkedRecord',
+                  label: 'Linked record',
+                  input: true,
+                  disabled: true,
+                  optionalWhenDisabled: false,
+                  validate: { required: true },
+                  logic: [
+                    {
+                      name: 'enableForManual',
+                      trigger: { type: 'javascript', javascript: 'result = data.mode === "MANUAL";' },
+                      actions: [
+                        {
+                          name: 'enableAction',
+                          type: 'property',
+                          property: { label: 'Disabled', value: 'disabled', type: 'boolean' },
+                          state: false
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const { wrapper, form } = await trackForm(definition, { formMode: 'CREATE' }, { mode: 'MANUAL' });
+    const tabs = form.getComponent('tabs');
+    const linkedComp = form.getComponent('linkedRecord');
+
+    await expect(submitNow(form)).rejects.toBeTruthy();
+    expect(linkedComp.error).toBeTruthy();
+    expect(tabs.tabLinks[1].classList.contains(TAB_INVALID_CLASS)).toBe(true);
+
+    await wrapper.setInputValue('mode', 'AUTO');
+    expect(linkedComp.component.disabled).toBe(true);
+    expect(linkedComp.error).toBeFalsy();
+    expect(linkedComp.element.querySelectorAll('.formio-errors').length).toBe(0);
+    expect(tabs.tabLinks[1].classList.contains(TAB_INVALID_CLASS)).toBe(false);
+    expect(tabs.tabLinks[1].querySelector(`.${TAB_ERROR_ICON_CLASS}`)).toBeNull();
+    expect(tabs.tabs[1].querySelector(`.${TAB_ERRORS_CLASS}`)).toBeNull();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+  });
+
+  it('preserves COREDEV-819 populated-disabled validation and EMTC-616 normalizeWhitespace with optionalWhenDisabled=false', async () => {
+    const definition = {
+      components: [
+        {
+          type: 'number',
+          key: 'disabledNumber',
+          label: 'Disabled Number',
+          input: true,
+          disabled: true,
+          optionalWhenDisabled: false,
+          validate: { required: true, min: 1, max: 10 }
+        },
+        {
+          type: 'textfield',
+          key: 'normalizedDisabledText',
+          label: 'Normalized Disabled Text',
+          input: true,
+          disabled: true,
+          optionalWhenDisabled: false,
+          normalizeWhitespace: true,
+          validate: { required: true }
+        },
+        {
+          type: 'textfield',
+          key: 'normalizedEnabledText',
+          label: 'Normalized Enabled Text',
+          input: true,
+          disabled: false,
+          optionalWhenDisabled: false,
+          normalizeWhitespace: true,
+          validate: { required: true }
+        }
+      ]
+    };
+
+    const { form } = await trackForm(definition, { formMode: 'CREATE' }, { normalizedEnabledText: 'valid' });
+    showEmptyRequired(form, EMPTY_REQUIRED_FIELDS);
+
+    const numComp = form.getComponent('disabledNumber');
+    const normDisabledComp = form.getComponent('normalizedDisabledText');
+    const normEnabledComp = form.getComponent('normalizedEnabledText');
+
+    // Empty disabled required fields pass and are not marked by emptyRequired
+    expect(numComp.checkValidity(form.data, true)).toBe(true);
+    expect(normDisabledComp.checkValidity(form.data, true)).toBe(true);
+    expect(normEnabledComp.checkValidity(form.data, true)).toBe(true);
+    expect(form.element.querySelector(`.${EMPTY_REQUIRED_CLASS}`)).toBeNull();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+
+    // Whitespace-only normalized textfield passes when disabled, fails when enabled
+    normDisabledComp.dataValue = '   \u00A0  ';
+    expect(normDisabledComp.validationValue).toBe('');
+    expect(normDisabledComp.checkValidity(form.data, true)).toBe(true);
+
+    normEnabledComp.dataValue = '   \u00A0  ';
+    expect(normEnabledComp.validationValue).toBe('');
+    expect(normEnabledComp.checkValidity(form.data, true)).toBe(false);
+    normEnabledComp.setValue('valid');
+    expect(normEnabledComp.checkValidity(form.data, true)).toBe(true);
+
+    // Populated disabled number with 0 (< min: 1) still fails validation and blocks submit (COREDEV-819)
+    numComp.setValue(0);
+    expect(numComp.checkValidity(form.data, true)).toBe(false);
+    expect(numComp.error).toBeTruthy();
+    await expect(submitNow(form)).rejects.toBeTruthy();
+
+    // Populated disabled number with 20 (> max: 10) fails validation
+    numComp.setValue(20);
+    expect(numComp.checkValidity(form.data, true)).toBe(false);
+    expect(numComp.error).toBeTruthy();
+
+    // Clearing disabled number clears stale error and permits submit
+    numComp.setValue('');
+    expect(numComp.checkValidity(form.data, true)).toBe(true);
+    expect(numComp.error).toBeFalsy();
+    await expect(submitNow(form)).resolves.toBeTruthy();
+
+    // Valid populated disabled number passes
+    numComp.setValue(5);
+    expect(numComp.checkValidity(form.data, true)).toBe(true);
+    await expect(submitNow(form)).resolves.toBeTruthy();
   });
 });

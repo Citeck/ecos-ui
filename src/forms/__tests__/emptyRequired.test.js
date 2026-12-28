@@ -164,6 +164,7 @@ describe('Marks of empty required fields (COREDEV-603)', () => {
           components: [
             field('hiddenField', { hidden: true }),
             field('disabledField', { disabled: true }),
+            field('disabledOptionalFalseField', { disabled: true, optionalWhenDisabled: false }),
             field('unreadableField', { unreadable: true }),
             { type: 'panel', key: 'panel', input: false, hidden: true, components: [field('inHiddenPanel')] }
           ]
