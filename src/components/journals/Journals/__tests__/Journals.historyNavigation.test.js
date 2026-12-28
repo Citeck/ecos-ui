@@ -69,7 +69,8 @@ jest.mock('../Views/HierarchyView', () => ({
 
 jest.mock('@/components/journals/Journals/JournalsPreviewWidgets/JournalsPreviewWidgets', () => ({
   __esModule: true,
-  default: () => null
+  default: () => null,
+  isSameWidgetsComposition: () => true
 }));
 
 jest.mock('@/helpers/indexedDB', () => ({
