@@ -1,3 +1,5 @@
+import moment from 'moment';
+
 import { basicSectionTest } from '../../../test/builder/helpers';
 import Harness from '../../../test/harness';
 
@@ -78,6 +80,61 @@ describe('date fields with enableTime disabled', () => {
     field.setValue('2027-01-08');
     field.widget.calendar.clear(true);
     expect(field.getValue()).toBeNull();
+  });
+
+  // Form scripts calculate dates with moment(), for example value = moment().add(1, 'year').
+  it.each([
+    ['a local moment', () => moment([2027, 0, 1, 0, 30]), '2027-01-01'],
+    ['a late local moment', () => moment([2026, 11, 31, 23, 30]), '2026-12-31'],
+    ['a UTC moment', () => moment.utc('2027-01-01T00:00:00Z'), '2027-01-01'],
+    ['an invalid moment', () => moment.invalid(), null]
+  ])('stores the calendar day of %s', async (_, createValue, expected) => {
+    const field = await create();
+    field.setValue(createValue());
+    expect(field.getValue()).toBe(expected);
+    expect(field.dataValue).toBe(expected);
+    expect(field.checkValidity(field.data, true)).toBe(true);
+  });
+
+  it('converts every moment of an array', async () => {
+    const field = await create({ multiple: true });
+    expect(field.getDateOnlyValue([moment([2027, 0, 1]), moment([2027, 0, 8])])).toEqual(['2027-01-01', '2027-01-08']);
+  });
+
+  describe('calculated with moment and an allowed override', () => {
+    const calculated = { calculateValue: "value = moment([2027, 11, 28]).add(1, 'year');", allowCalculateOverride: true };
+
+    it('fills an empty field', async () => {
+      const field = await create(calculated);
+      field.calculateValue(field.data, {});
+      expect(field.getValue()).toBe('2028-12-28');
+      field.calculateValue(field.data, {});
+      expect(field.getValue()).toBe('2028-12-28');
+    });
+
+    it.each([
+      ['another date', '2027-05-05'],
+      ['an empty date', null]
+    ])('keeps %s chosen by the user', async (_, value) => {
+      const field = await create(calculated);
+      field.calculateValue(field.data, {});
+      field.setValue(value);
+      field.calculateValue(field.data, {});
+      expect(field.getValue()).toBe(value);
+    });
+
+    it('keeps a saved date', async () => {
+      const field = await create(calculated);
+      field.setValue('2026-02-23T00:00:00Z');
+      field.calculateValue(field.data, {});
+      field.calculateValue(field.data, {});
+      expect(field.getValue()).toBe('2026-02-23');
+    });
+  });
+
+  it('uses a moment from customDefaultValue', async () => {
+    const field = await create({ customDefaultValue: 'value = moment([2027, 0, 1]);' });
+    expect(field.getValue()).toBe('2027-01-01');
   });
 
   it('supports a localized display format without changing the stored day', async () => {
