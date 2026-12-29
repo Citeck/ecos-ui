@@ -7,6 +7,7 @@ import isEqual from 'lodash/isEqual';
 import isString from 'lodash/isString';
 import omitBy from 'lodash/omitBy';
 import set from 'lodash/set';
+import moment from 'moment';
 
 export default class DateTimeComponent extends FormIODateTimeComponent {
   constructor(...args) {
@@ -113,6 +114,11 @@ export default class DateTimeComponent extends FormIODateTimeComponent {
 
     if (!value) {
       return null;
+    }
+
+    // Form scripts may calculate a date with moment(); its own zone defines the calendar day.
+    if (moment.isMoment(value)) {
+      return value.isValid() ? value.format('YYYY-MM-DD') : null;
     }
 
     const date = isDate(value) ? value : parseISO(value);
