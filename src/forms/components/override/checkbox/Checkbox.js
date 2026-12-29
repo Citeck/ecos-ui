@@ -1,6 +1,7 @@
 import { DEFAULT_LABEL_POSITION } from '@citeck/constants/forms';
 import FormIOCheckBoxComponent from 'formiojs/components/checkbox/Checkbox';
 import get from 'lodash/get';
+import has from 'lodash/has';
 import isEmpty from 'lodash/isEmpty';
 import isString from 'lodash/isString';
 import set from 'lodash/set';
@@ -9,6 +10,46 @@ import unset from 'lodash/unset';
 import Base from '../base/Base';
 
 import { getBool, getMLValue, t } from '@/helpers/util';
+
+const autoInitializedKeys = new WeakMap();
+
+const isAutoInitializedKey = (data, key) => {
+  if (!data || typeof data !== 'object' || !key) {
+    return false;
+  }
+
+  const keys = autoInitializedKeys.get(data);
+
+  return Boolean(keys && keys.has(key));
+};
+
+const setAutoInitializedKey = (data, key, isAuto) => {
+  if (!data || typeof data !== 'object' || !key) {
+    return;
+  }
+
+  if (isAuto) {
+    let keys = autoInitializedKeys.get(data);
+
+    if (!keys) {
+      keys = new Set();
+      autoInitializedKeys.set(data, keys);
+    }
+
+    keys.add(key);
+    return;
+  }
+
+  const keys = autoInitializedKeys.get(data);
+
+  if (keys) {
+    keys.delete(key);
+
+    if (keys.size === 0) {
+      autoInitializedKeys.delete(data);
+    }
+  }
+};
 
 export default class CheckBoxComponent extends FormIOCheckBoxComponent {
   static schema(...extend) {
@@ -23,6 +64,37 @@ export default class CheckBoxComponent extends FormIOCheckBoxComponent {
   }
 
   _beforeState;
+
+  constructor(component, options, data) {
+    super(component, options, data);
+
+    this._isRestoringValue = false;
+    this._setExplicitValueState(this._hasExplicitInitialData(this.data), this.data);
+  }
+
+  get isTwoStateCheckbox() {
+    return !this.hasThreeStates && !this.isRadioCheckbox;
+  }
+
+  _setExplicitValueState(isExplicit, data = this.data) {
+    const hasExplicitValue = Boolean(isExplicit);
+
+    this._hasExplicitValue = hasExplicitValue;
+
+    if (this.isTwoStateCheckbox) {
+      setAutoInitializedKey(data, this.key, !hasExplicitValue);
+    }
+  }
+
+  _hasExplicitInitialData(data) {
+    if (!this.isTwoStateCheckbox || !data || !this.key || !has(data, this.key) || isAutoInitializedKey(data, this.key)) {
+      return false;
+    }
+
+    const value = get(data, this.key);
+
+    return value !== null && value !== undefined;
+  }
 
   get defaultValue() {
     if (this.isRadioCheckbox) {
@@ -62,6 +134,10 @@ export default class CheckBoxComponent extends FormIOCheckBoxComponent {
     }
 
     if (!this.hasValue()) {
+      if (this.isTwoStateCheckbox) {
+        this._setExplicitValueState(false);
+      }
+
       this.dataValue = this.component.multiple ? [] : this.emptyValue;
     }
 
@@ -197,6 +273,64 @@ export default class CheckBoxComponent extends FormIOCheckBoxComponent {
     this.checkState(this.defaultValue, true);
   }
 
+  restoreValue() {
+    this._isRestoringValue = true;
+    try {
+      return super.restoreValue();
+    } finally {
+      this._isRestoringValue = false;
+    }
+  }
+
+  clearOnHide(show) {
+    this._isRestoringValue = true;
+    try {
+      return super.clearOnHide(show);
+    } finally {
+      this._isRestoringValue = false;
+      if (!show && this.component.clearOnHide !== false && !this.options.readOnly) {
+        this._setExplicitValueState(false);
+        this.calculatedValue = undefined;
+      }
+    }
+  }
+
+  resetValue() {
+    this._isRestoringValue = true;
+    try {
+      return super.resetValue();
+    } finally {
+      this._isRestoringValue = false;
+      this._setExplicitValueState(false);
+      this.calculatedValue = undefined;
+    }
+  }
+
+  setValue(value, flags) {
+    const resolvedFlags = this.getFlags.apply(this, arguments);
+
+    if (this.isTwoStateCheckbox && !this._isRestoringValue) {
+      if (resolvedFlags.fromCalculateValue) {
+        this._setExplicitValueState(false);
+      } else if (!resolvedFlags.noExplicitValue) {
+        if (resolvedFlags.fromDefault) {
+          this._setExplicitValueState(false);
+          this.calculatedValue = undefined;
+        } else {
+          const hasExplicitValue = value !== null && value !== undefined;
+
+          this._setExplicitValueState(hasExplicitValue);
+
+          if (!hasExplicitValue) {
+            this.calculatedValue = undefined;
+          }
+        }
+      }
+    }
+
+    return super.setValue(value, resolvedFlags);
+  }
+
   checkState(state, needUpdate) {
     if (!this.hasThreeStates) {
       return;
@@ -328,6 +462,10 @@ export default class CheckBoxComponent extends FormIOCheckBoxComponent {
       }
     } else if (flags && flags.modified && get(this.input, 'checked') && value === undefined) {
       value = true;
+    }
+
+    if (this.isTwoStateCheckbox && (get(flags, 'modified') || get(flags, 'changeByUser'))) {
+      this._setExplicitValueState(true);
     }
 
     const changed = Base.prototype.updateValue.call(this, flags, value);

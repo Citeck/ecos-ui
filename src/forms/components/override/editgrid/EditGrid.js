@@ -1,7 +1,7 @@
-import FormIOEditGridComponent from 'formiojs/components/editgrid/EditGrid';
 import Components from 'formiojs/components/Components';
-import cloneDeep from 'lodash/cloneDeep';
+import FormIOEditGridComponent from 'formiojs/components/editgrid/EditGrid';
 import clone from 'lodash/clone';
+import cloneDeep from 'lodash/cloneDeep';
 import get from 'lodash/get';
 import isEmpty from 'lodash/isEmpty';
 
@@ -49,6 +49,28 @@ export default class EditGridComponent extends FormIOEditGridComponent {
     wrapper.rowData = row.data;
     wrapper.rowIndex = rowIndex;
     wrapper.rowOpen = row.isOpen;
+
+    if (Array.isArray(row.components) && row.components.length) {
+      // Remove stale row instances strictly by reference (`===`), not via `removeComponent(..., this.components)`
+      // which matches by `component.id` and would evict live clones from other rows sharing the same schema `id`.
+      row.components.forEach(component => {
+        component.destroy();
+
+        const element = component.getElement();
+
+        if (element && element.parentNode) {
+          this.removeChildFrom(element, element.parentNode);
+        }
+
+        let componentIndex = this.components.indexOf(component);
+
+        while (componentIndex !== -1) {
+          this.components.splice(componentIndex, 1);
+          componentIndex = this.components.indexOf(component);
+        }
+      });
+    }
+
     row.components = [];
 
     if (wrapper.rowOpen) {

@@ -18,19 +18,18 @@ import partition from 'lodash/partition';
 import set from 'lodash/set';
 import uniq from 'lodash/uniq';
 import unset from 'lodash/unset';
+import React from 'react';
+import { createRoot } from 'react-dom/client';
 import Tooltip from 'tooltip.js';
 
 import { refreshEmptyRequired, syncEmptyRequiredMessage } from '../../../emptyRequired';
 import { checkIsEmptyMlField, clearFormFromCache } from '../../../utils';
 import Widgets from '../../../widgets';
 
-import React from 'react';
-import { createRoot } from 'react-dom/client';
-
 import Loader from '@/components/common/Loader/Loader';
 import { FORM_MODE_CREATE, isNewRecordFormMode } from '@/components/forms/EcosForm/constants';
-import { getFormDataWorkspaceId } from '@/helpers/recordWorkspace';
 import { t } from '@/helpers/export/util';
+import { getFormDataWorkspaceId } from '@/helpers/recordWorkspace';
 import { getCurrentLocale, getMLValue, getTextByLocale, IS_TEST_ENV, isEqualLexicalValue } from '@/helpers/util';
 
 // >>> Methods
@@ -435,6 +434,9 @@ Object.defineProperty(Base.prototype, 'hasSetValue', {
   get: function () {
     // Cause: https://citeck.atlassian.net/browse/ECOSUI-664
     if (!this.hasValue()) {
+      if (isFunction(this._setExplicitValueState)) {
+        this._setExplicitValueState(false);
+      }
       this.dataValue = this.component.multiple ? [] : this.emptyValue;
     }
     const formMode = get(this.options, 'formMode');
@@ -445,6 +447,26 @@ Object.defineProperty(Base.prototype, 'hasSetValue', {
     return this.hasValue() && !this.isEmpty(this.dataValue);
   }
 });
+
+// Internal value restoration (e.g. during build(), redraw(), DataGrid.checkConditions(), Tabs.setTab())
+// must not turn auto-initialized defaults into explicit caller values (COREDEV-905).
+Base.prototype.restoreValue = function () {
+  if (this.hasSetValue) {
+    this.setValue(this.dataValue, {
+      noUpdateEvent: true,
+      noExplicitValue: true
+    });
+  } else {
+    const defaultValue = this.defaultValue;
+
+    if (!isNil(defaultValue)) {
+      this.setValue(defaultValue, {
+        noUpdateEvent: true,
+        noExplicitValue: true
+      });
+    }
+  }
+};
 
 // Cause: https://citeck.atlassian.net/browse/ECOSUI-826
 Object.defineProperty(Base.prototype, 'viewOnly', {
@@ -533,8 +555,16 @@ const modifiedOriginalCalculateValue = function (data, flags) {
     this.calculatedValue = emptyCalculateValue;
   }
 
+  const isCreateMode = get(this.options, 'formMode') === FORM_MODE_CREATE;
+  const isTwoStateCheckbox = this.type === 'checkbox' && !this.hasThreeStates && !this.isRadioCheckbox;
+  const isExplicitTwoStateCheckboxFalse = isCreateMode && isTwoStateCheckbox && dataValue === false && Boolean(this._hasExplicitValue);
+
   // Check to ensure that the calculated value is different than the previously calculated value.
-  if (allowOverride && this.calculatedValue !== emptyCalculateValue && !this.customIsEqual(dataValue, this.calculatedValue)) {
+  if (
+    allowOverride &&
+    ((!firstPass && isExplicitTwoStateCheckboxFalse) ||
+      (this.calculatedValue !== emptyCalculateValue && !this.customIsEqual(dataValue, this.calculatedValue)))
+  ) {
     return false;
   }
 
@@ -548,9 +578,12 @@ const modifiedOriginalCalculateValue = function (data, flags) {
     'value'
   );
 
-  const isCreateMode = get(this.options, 'formMode') === FORM_MODE_CREATE;
   const isEmptyValue = value => {
     if (isCreateMode) {
+      if (isTwoStateCheckbox && value === false) {
+        return !this._hasExplicitValue;
+      }
+
       return this.isEmpty(value);
     }
 
@@ -569,10 +602,15 @@ const modifiedOriginalCalculateValue = function (data, flags) {
     return true;
   }
 
+  if (allowOverride && firstPass && isExplicitTwoStateCheckboxFalse) {
+    this.calculatedValue = calculatedValue;
+    return false;
+  }
+
   flags = flags || {};
   flags.noCheck = true;
 
-  const changed = this.setValue(calculatedValue, flags);
+  const changed = this.setValue(calculatedValue, { ...flags, fromCalculateValue: true });
 
   this.calculatedValue = this.dataValue;
 

@@ -13,6 +13,7 @@ import { collectInlineErrors, createInlineError, getErrorBindings, reconcileErro
 import { findUploadDocsService } from './utils';
 
 const originalSetElement = Webform.prototype.setElement;
+const originalSetValue = Webform.prototype.setValue;
 const originalOnSubmissionError = Webform.prototype.onSubmissionError;
 const originalSubmit = Webform.prototype.submit;
 const originalSubmitForm = Webform.prototype.submitForm;
@@ -35,6 +36,18 @@ Webform.prototype.build = function (state) {
   Formio.forms[this.id] = this;
 
   return originalBuild.call(this, state);
+};
+
+Webform.prototype.setValue = function (submission, flags) {
+  // Webform.createForm() calls `this.setValue(this.submission)` right after `render()`, where
+  // `submission.data === this.data` already contains auto-initialized defaults (e.g. checkbox `false`
+  // written by `restoreValue()`). Tag this self-sync so components do not treat auto-initialized
+  // defaults as explicit caller-provided values (COREDEV-905).
+  if (submission && submission === this._submission && submission.data === this.data) {
+    flags = { ...(flags || {}), noExplicitValue: true };
+  }
+
+  return originalSetValue.call(this, submission, flags);
 };
 
 Object.defineProperty(Webform.prototype, 'parentForm', {

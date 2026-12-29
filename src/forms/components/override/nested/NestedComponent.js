@@ -1,11 +1,12 @@
-import get from 'lodash/get';
 import Base from 'formiojs/components/base/Base';
 import NestedComponent from 'formiojs/components/nested/NestedComponent';
+import get from 'lodash/get';
 
-import { FORM_MODE_CREATE } from '@/components/forms/EcosForm/constants';
 import { isExistValue } from '../../../../helpers/util';
 
-NestedComponent.prototype.checkConditions = function(data) {
+import { FORM_MODE_CREATE } from '@/components/forms/EcosForm/constants';
+
+NestedComponent.prototype.checkConditions = function (data) {
   const result = Base.prototype.checkConditions.call(this, data);
 
   // Cause: https://citeck.atlassian.net/browse/ECOSCOM-2967
@@ -16,7 +17,7 @@ NestedComponent.prototype.checkConditions = function(data) {
   return result;
 };
 
-NestedComponent.prototype.setNestedValue = function(component, value, flags, changed) {
+NestedComponent.prototype.setNestedValue = function (component, value, flags, changed) {
   if (component.type === 'button') {
     return false;
   }
@@ -35,7 +36,7 @@ NestedComponent.prototype.setNestedValue = function(component, value, flags, cha
 
     flags.noValidate = true;
 
-    return component.setValue(component.defaultValue, flags) || changed;
+    return component.setValue(component.defaultValue, { ...flags, fromDefault: true }) || changed;
   }
 };
 
